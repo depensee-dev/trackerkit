@@ -75,3 +75,22 @@ def test_explicit_cloud_deployment_does_not_depend_on_server_info() -> None:
         value=3,
         is_exact=False,
     )
+
+
+def test_auto_detection_without_deployment_type_uses_data_center() -> None:
+    client = Mock(deploymentType=None)
+    client.search_issues.return_value = {"total": 4}
+    search = select_jira_search(client, JiraDeployment.AUTO)
+
+    count = search.count(client, "order by updated DESC", bounded=False)
+
+    assert count == TaskCount(value=4)
+    client.search_issues.assert_called_once_with(
+        "order by updated DESC",
+        startAt=0,
+        maxResults=0,
+        fields="id",
+        json_result=True,
+    )
+    client.enhanced_search_issues.assert_not_called()
+    client.approximate_issue_count.assert_not_called()

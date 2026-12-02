@@ -46,6 +46,7 @@ mentioned in `0.3.0` was removed in `0.4.0`.
 - Clarified that a non-positive `TaskQuery.limit` skips the task-list request but does not suppress the facade's configured connection diagnostic.
 - Examples no longer show cleanup confirmation pauses when no relations or tasks were created.
 - Added facade-level regression coverage for legacy Jira/Yandex task payloads, project scoping, count precision, and relation direction.
+- Documented the Server/Data Center credential migration and verified missing `deploymentType` plus explicit Data Center fallback without `serverInfo`.
 
 ### Compatibility notes
 - Canonical task/relation IDs, relation direction, core enum values, and the read shapes of `Task`, `Project`, and `Relation` are unchanged.

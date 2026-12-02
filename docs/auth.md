@@ -96,6 +96,20 @@ SDK construction, including the optional server-info request, runs in the worker
 
 Cloud search and count require at least one restrictive filter: `project_id`, `assignee_id`, `status_id`, or `updated_since`. Data Center retains unbounded JQL support.
 
+### Server / Data Center and older instances
+
+Server and Data Center are supported as a separate runtime path, not through Cloud compatibility shims:
+
+- list/count uses the legacy `/rest/api/2/search` response and exact `total`;
+- issue/project/comment/relation operations continue to use the Jira REST v2 methods rather than Cloud-only endpoints;
+- `AUTO` selects Data Center whenever `deploymentType` is absent or is not exactly `Cloud`;
+- `DATA_CENTER` skips `serverInfo`, which is useful for older instances or installations where that endpoint is restricted;
+- Server/Data Center PATs use `access_token` with Bearer auth, as in 0.4.x.
+
+The credential field migration is significant. A token previously passed as `api_token` for a Server PAT must move to `access_token`. If the old configuration contained `api_token + email` for a Server PAT, move the token to `access_token` and remove `email`; that pair now means Cloud Basic auth.
+
+Support for every historical Jira version is not claimed. Compatibility depends on the instance exposing the documented REST v2 operations and accepting the configured auth method. Older-version live validation remains a separate environment-specific check.
+
 ## Yandex Tracker
 
 ```python

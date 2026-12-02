@@ -46,6 +46,7 @@ Files: `src/trackerkit/_execution.py`, `src/trackerkit/providers/github/transpor
 - [x] Unbounded Cloud JQL is rejected with `ProviderCapabilityError`.
 - [x] `email + api_token` selects Basic auth; `access_token` selects Bearer.
 - [x] Optional server-info discovery runs in the worker thread; explicit deployment skips it.
+- [x] Missing `deploymentType` falls back to Data Center; explicit Data Center keeps Bearer auth and legacy search without a server-info request.
 - [x] Search calls use named SDK arguments.
 
 Files: `providers/jira/config.py`, `search.py`, `transport.py`, corresponding tests.

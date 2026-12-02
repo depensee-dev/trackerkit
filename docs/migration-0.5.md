@@ -63,6 +63,30 @@ Use `access_token` without `email` for a Server/Data Center bearer PAT. The old 
 
 `JiraOptions.deployment` selects `auto`, `cloud`, or `data_center`. Cloud list/count requires a restrictive task filter. Jira Cloud search uses enhanced search; Data Center retains the legacy endpoint.
 
+### Existing Server / Data Center installations
+
+Runtime support for Server/Data Center is retained. Use a bearer PAT through `access_token`:
+
+```python
+from trackerkit import JiraAuthConfig, JiraDeployment, JiraOptions, TrackerClient
+
+client = TrackerClient(
+    JiraAuthConfig(
+        base_url="https://jira.example.com",
+        access_token="personal-access-token",
+    ),
+    options=JiraOptions(deployment=JiraDeployment.DATA_CENTER),
+)
+```
+
+Configuration compatibility with 0.4.x is intentionally not complete:
+
+- `access_token` keeps the old Bearer behavior;
+- an old Server PAT supplied as `api_token` without email must be moved to `access_token`;
+- an old Server configuration with `api_token + email` must also move the token to `access_token` and remove email, because that pair now selects Cloud Basic auth.
+
+`AUTO` treats a missing or non-Cloud `deploymentType` as Data Center. Explicit `DATA_CENTER` avoids the `serverInfo` request entirely for older or restricted installations. The legacy search/count response and exact `total` are covered by dedicated tests. No claim is made that every historical Jira release has been validated live.
+
 ## Task counts
 
 Before:

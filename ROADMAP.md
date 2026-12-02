@@ -49,7 +49,7 @@ Released:
 
 ### Verification boundary
 
-- 186 unit, facade, concurrency, and contract tests pass, including legacy Jira/Yandex payload and relation-direction regression coverage.
+- 188 unit, facade, concurrency, and contract tests pass, including legacy Jira/Yandex payload and relation-direction regression coverage and Jira Server/Data Center search/auth coverage.
 - The user confirmed the complete GitHub example after correcting repository access.
 - Jira/Yandex live validation after the refactor has not been rerun. The documentation does not treat mocked coverage as proof of live provider compatibility.
 
