@@ -167,6 +167,7 @@ Files: `providers/jira/config.py`, `search.py`, `transport.py`, corresponding te
 
 ### 🟡 POL-7. Local build artifacts
 
+- [x] Removed the tracked `.wheel-check/` directory and added it to `.gitignore`.
 - [ ] Remove stale local `dist/` artifacts during release maintenance. `.wheel-check` and `dist` are excluded from Ruff so generated files do not affect source checks.
 
 ## Architectural decisions resolved
