@@ -4,8 +4,15 @@ from enum import Enum
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from trackerkit.contracts.config import ProviderOptions
 from trackerkit.domain.enums import RelationType
 from trackerkit.domain.errors import ConfigurationError
+
+
+class JiraDeployment(str, Enum):
+    AUTO = "auto"
+    CLOUD = "cloud"
+    DATA_CENTER = "data_center"
 
 
 class JiraContainsMode(str, Enum):
@@ -46,35 +53,15 @@ class JiraRelationMappingConfig(BaseModel):
     contains_link_mappings: tuple[JiraLinkTypeMapping, ...] = ()
 
     @classmethod
-    def from_env(
-        cls,
-        environ: Mapping[str, str] | None = None,
-    ) -> "JiraRelationMappingConfig":
-        """Build optional Jira relation mapping from an explicit env-like source.
-
-        This is an opt-in helper for examples, tests, or host applications that
-        intentionally use environment-based settings. The primary integration
-        path is constructing `JiraRelationMappingConfig` explicitly and passing
-        it into `TrackerClient`.
-        """
-
+    def from_env(cls, environ: Mapping[str, str] | None = None) -> "JiraRelationMappingConfig":
         source = os.environ if environ is None else environ
         default_config = cls()
-
         link_mappings = cls._merge_link_mappings(
             default_config.link_mappings,
             (
-                cls._read_link_mappings(
-                    source,
-                    "JIRA_RELATES_LINK_TYPES",
-                    RelationType.RELATES,
-                )
+                cls._read_link_mappings(source, "JIRA_RELATES_LINK_TYPES", RelationType.RELATES)
                 or (),
-                cls._read_link_mappings(
-                    source,
-                    "JIRA_BLOCKS_LINK_TYPES",
-                    RelationType.BLOCKS,
-                )
+                cls._read_link_mappings(source, "JIRA_BLOCKS_LINK_TYPES", RelationType.BLOCKS)
                 or (),
             ),
         )
@@ -83,7 +70,6 @@ class JiraRelationMappingConfig(BaseModel):
             "JIRA_CONTAINS_LINK_TYPES",
             RelationType.CONTAINS,
         )
-
         contains_mode_value = source.get(
             "JIRA_CONTAINS_MODE",
             default_config.contains_mode.value,
@@ -97,12 +83,10 @@ class JiraRelationMappingConfig(BaseModel):
             ) from error
         if contains_link_mappings and "JIRA_CONTAINS_MODE" not in source:
             contains_mode = JiraContainsMode.CUSTOM_LINK_MAPPING
-
         return cls(
             link_mappings=link_mappings,
             contains_mode=contains_mode,
-            contains_link_mappings=contains_link_mappings
-            or default_config.contains_link_mappings,
+            contains_link_mappings=contains_link_mappings or default_config.contains_link_mappings,
         )
 
     @classmethod
@@ -116,11 +100,7 @@ class JiraRelationMappingConfig(BaseModel):
             if not override_group:
                 continue
             relation_type = override_group[0].relation_type
-            merged = [
-                mapping
-                for mapping in merged
-                if mapping.relation_type is not relation_type
-            ]
+            merged = [mapping for mapping in merged if mapping.relation_type is not relation_type]
             merged.extend(override_group)
         return tuple(merged)
 
@@ -134,7 +114,6 @@ class JiraRelationMappingConfig(BaseModel):
         value = source.get(env_name)
         if value is None or value.strip() == "":
             return ()
-
         mappings: list[JiraLinkTypeMapping] = []
         for item in value.split(";"):
             item = item.strip()
@@ -146,70 +125,31 @@ class JiraRelationMappingConfig(BaseModel):
                     f"{env_name} must use 'type_name' or "
                     "'type_name|outward_label|inward_label' entries separated by ';'."
                 )
-            type_name = parts[0]
-            outward_label = parts[1] if len(parts) == 3 else None
-            inward_label = parts[2] if len(parts) == 3 else None
             mappings.append(
                 JiraLinkTypeMapping(
                     relation_type=relation_type,
-                    type_name=type_name,
-                    outward_label=outward_label,
-                    inward_label=inward_label,
+                    type_name=parts[0],
+                    outward_label=parts[1] if len(parts) == 3 else None,
+                    inward_label=parts[2] if len(parts) == 3 else None,
                 )
             )
         return tuple(mappings)
 
 
-class YandexTrackerRelationMapping(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
-    relation_type: RelationType
-    outward_value: str
-    inward_value: str
-
-
-class YandexTrackerRelationMappingConfig(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
-    mappings: tuple[YandexTrackerRelationMapping, ...] = Field(
-        default_factory=lambda: (
-            YandexTrackerRelationMapping(
-                relation_type=RelationType.RELATES,
-                outward_value="relates",
-                inward_value="relates",
-            ),
-            YandexTrackerRelationMapping(
-                relation_type=RelationType.BLOCKS,
-                outward_value="is dependent by",
-                inward_value="depends on",
-            ),
-            YandexTrackerRelationMapping(
-                relation_type=RelationType.CONTAINS,
-                outward_value="is parent task for",
-                inward_value="is subtask for",
-            ),
-        )
-    )
-
-
-class RelationMappingConfig(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
-    jira: JiraRelationMappingConfig = Field(default_factory=JiraRelationMappingConfig)
-    yandex_tracker: YandexTrackerRelationMappingConfig = Field(
-        default_factory=YandexTrackerRelationMappingConfig
-    )
+class JiraOptions(ProviderOptions):
+    deployment: JiraDeployment = JiraDeployment.AUTO
+    relation_mapping: JiraRelationMappingConfig = Field(default_factory=JiraRelationMappingConfig)
 
     @classmethod
-    def from_env(
-        cls,
-        environ: Mapping[str, str] | None = None,
-    ) -> "RelationMappingConfig":
-        """Build optional relation mapping from an explicit env-like source.
-
-        Currently only Jira relation mapping keys are supported. This helper is
-        opt-in and is not used by `TrackerClient` unless the caller passes its
-        result during client initialization.
-        """
-
-        return cls(jira=JiraRelationMappingConfig.from_env(environ))
+    def from_env(cls, environ: Mapping[str, str] | None = None) -> "JiraOptions":
+        source = os.environ if environ is None else environ
+        try:
+            deployment = JiraDeployment(source.get("JIRA_DEPLOYMENT", "auto"))
+        except ValueError as error:
+            raise ConfigurationError(
+                "JIRA_DEPLOYMENT must be one of: auto, cloud, data_center."
+            ) from error
+        return cls(
+            deployment=deployment,
+            relation_mapping=JiraRelationMappingConfig.from_env(source),
+        )

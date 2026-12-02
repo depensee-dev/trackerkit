@@ -1,6 +1,7 @@
 from abc import ABC, abstractmethod
 
 from trackerkit.domain.models import CreateTaskInput, Task, TaskQuery, UpdateTaskInput
+from trackerkit.domain.results import TaskCount, TaskWriteResult
 
 
 class TaskReadCapability(ABC):
@@ -12,22 +13,19 @@ class TaskReadCapability(ABC):
     async def list_tasks(self, query: TaskQuery | None = None) -> list[Task]:
         raise NotImplementedError
 
-    # Non-abstract on purpose: not every provider can count cheaply, so
-    # adapters opt in by overriding instead of being forced to implement it.
-    async def count_tasks(self, query: TaskQuery | None = None) -> int:
+    async def count_tasks(self, query: TaskQuery | None = None) -> TaskCount:
         raise NotImplementedError
 
 
 class TaskWriteCapability(ABC):
     @abstractmethod
-    async def create_task(self, payload: CreateTaskInput) -> Task:
+    async def create_task(self, payload: CreateTaskInput) -> TaskWriteResult:
         raise NotImplementedError
 
     @abstractmethod
-    async def update_task(self, task_id: str, payload: UpdateTaskInput) -> Task:
+    async def update_task(self, task_id: str, payload: UpdateTaskInput) -> TaskWriteResult:
         raise NotImplementedError
 
     @abstractmethod
     async def delete_task(self, task_id: str) -> None:
         raise NotImplementedError
-

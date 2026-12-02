@@ -33,11 +33,9 @@ def test_build_jql_escapes_backslash_in_assignee_id() -> None:
 
 def test_build_jql_combines_clauses_with_and() -> None:
     builder = JiraQueryBuilder()
-    jql, _ = builder.build_task_search(
-        TaskQuery(project_id="ABC", status_id="To Do")
-    )
-    assert "project = \"ABC\"" in jql
-    assert "status = \"To Do\"" in jql
+    jql, _ = builder.build_task_search(TaskQuery(project_id="ABC", status_id="To Do"))
+    assert 'project = "ABC"' in jql
+    assert 'status = "To Do"' in jql
     assert " AND " in jql
     assert jql.endswith("ORDER BY updated DESC")
 

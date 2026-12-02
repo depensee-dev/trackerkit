@@ -760,4 +760,4 @@ six = ">=1.9"
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.12,<3.15"
-content-hash = "a39b33ee0d1b056454fcfd0158769d4dddec70c3a3977e52829ed4627c9f6cd8"
+content-hash = "c5071b9b4788fa23e03cb5ac76d464af3a78bdb9c754b194f10df85b0e06d897"

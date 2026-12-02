@@ -11,4 +11,3 @@ class CommentCapability(ABC):
     @abstractmethod
     async def create_comment(self, payload: CreateCommentInput) -> Comment:
         raise NotImplementedError
-

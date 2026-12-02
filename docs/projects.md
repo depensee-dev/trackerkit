@@ -1,6 +1,7 @@
-# Projects
+# Workspaces and projects
 
 ## Methods
+
 ```python
 await client.list_workspaces() -> list[Workspace]
 await client.get_project(project_id: str) -> Project
@@ -10,85 +11,61 @@ await client.update_project(project_id: str, payload: UpdateProjectInput) -> Pro
 await client.delete_project(project_id: str) -> None
 ```
 
-## Models
+## Canonical mapping
 
-### Workspace
-- `id`: `str`
-- `name`: `str`
-- `key`: `str | None`
-
-#### Workspace.id by provider
-- `Jira`: synthetic value of the form `jira:<host>` (e.g. `jira:your-domain.atlassian.net`). This is not a Jira API endpoint; treat it as an opaque identifier for routing in your service.
-- `Yandex Tracker`: organization id (`cloud_org_id` or `org_id`) or the literal `yandex-tracker`.
-- `GitHub`: `github:user:<id>` for a user account or `github:org:<id>` for an organization. `Workspace.key` is the account login.
-
-### Project
-- `id`: `str`
-- `name`: `str`
-- `key`: `str | None`
-- `description`: `str | None`
-- `workspace_id`: `str | None`
-
-### CreateProjectInput
-- `name`: `str`
-- `key`: `str | None`
-- `description`: `str | None`
-- `workspace_id`: `str | None`
-
-### UpdateProjectInput
-- `name`: `str | None`
-- `key`: `str | None`
-- `description`: `str | None`
-
-## Notes
-- `Workspace` is a top-level container above projects.
-- `workspace_id` in `list_projects()` can be omitted.
-- provider-specific limitations raise `ProviderCapabilityError`.
-- `Jira`, `Yandex Tracker`, and `GitHub` implement workspace and project reads.
-- In `Yandex Tracker`, official documentation distinguishes `queue` and native `project` as separate entities.
-- In `Yandex Tracker`, every issue belongs to a queue, while native `project` is a higher-level entity that can include queues.
-- In `trackerkit`, shared `Project` is mapped to the provider entity that acts as the main operational task container.
-- For `Yandex Tracker`, this means shared `Project` is mapped to `queue`; project writes create, update, and delete queues.
-- For `GitHub`, shared `Project` is mapped to a repository. `Project.id` is the stable numeric repository ID, while `Project.key` is `owner/repository`.
-- `GitHub.list_projects()` lists repositories visible to the user token, including owned, collaborator, and organization-member repositories.
-- GitHub project create/update/delete operations would mutate repositories and are intentionally unsupported in the current adapter.
-- The public library API is async, while some provider transports may wrap sync SDKs internally.
-
-## Canonical Mapping
-The shared `Project` model represents the main operational container for tasks in each provider.
-This is a canonical integration decision made on top of provider source models, not a claim that provider-native names are identical.
+`Project` is the main operational task container, not necessarily the provider entity literally named “project”.
 
 | Shared entity | Jira | Yandex Tracker | GitHub |
 | --- | --- | --- | --- |
-| `Workspace` | integration-level container for one Jira site / instance | organization context | user account or organization |
+| `Workspace` | integration container for one Jira instance | organization context | user or organization owning repositories |
 | `Project` | Jira project | queue | repository |
+| `Task` container | project | queue | repository |
 
-### Provider notes
-- `Jira`: `Project` maps to Jira project.
-- `Yandex Tracker`: `Project` maps to queue, not to the native Yandex Tracker `project` entity.
-- `GitHub`: `Project` maps to repository, not GitHub Projects. A GitHub issue has exactly one repository but may be added to multiple GitHub Projects boards.
+Yandex Tracker has a separate native `project` entity above queues. It is intentionally not part of the current shared contract. GitHub Projects boards are many-to-many and are not equivalent to repository-backed `Project` objects.
 
-## Sources
-- Jira: [Projects / spaces overview](https://www.atlassian.com/software/jira/guides/projects/overview)
-- Yandex Tracker: [Queue introduction](https://yandex.ru/support/tracker/en/queue-intro)
-- Yandex Tracker: [Get project parameters](https://yandex.ru/support/tracker/en/api-ref/projects/get-project)
-- GitHub: [Repositories REST API](https://docs.github.com/en/rest/repos/repos)
+## Identifiers
 
-## Entity Relationship
-- `Workspace` contains many `Project`.
-- `Project` contains many `Task`.
-- In `Yandex Tracker`: organization/workspace -> queue -> issues.
-- In `GitHub`: user or organization -> repository -> issues.
+### Workspace
+
+- Jira: synthetic `jira:<host>`; it is not an API endpoint;
+- Yandex Tracker: `cloud_org_id`, `org_id`, or `yandex-tracker` fallback;
+- GitHub: `github:user:<id>` or `github:org:<id>`.
+
+### Project
+
+- Jira: provider project ID; `key` retains the project key;
+- Yandex Tracker: queue key when available; `key` repeats it;
+- GitHub: stable numeric repository ID as a string; `key` is `owner/repository`.
+
+IDs are opaque to callers. `CreateProjectInput` and `UpdateProjectInput` contain `name`, optional `key`, `description`, and (create only) `workspace_id`.
+
+## Capabilities
+
+- All providers implement workspace and project reads.
+- Jira supports project create/update/delete subject to permissions and instance configuration.
+- Yandex project writes create, update, and delete queues. Queue creation derives required workflow defaults from an existing queue and can raise `ProviderCapabilityError` when those defaults or permissions are unavailable.
+- GitHub repository create/update/delete is intentionally unsupported and raises `ProviderCapabilityError`.
+
+Use `client.supports(...)` for operation-level discovery. It does not replace permission checks or provider-specific validation.
+
+Jira partial project update uses trackerkit's own authenticated HTTP client rather than private `JIRA._get_url` / `JIRA._session` APIs. Base URLs with a context path are preserved.
 
 ## Example
+
 ```python
-from trackerkit import TrackerClient
+from trackerkit import GitHubAuthConfig, TrackerClient
 
 async with TrackerClient(
-    provider="github",
-    auth_data={"access_token": "secret"},
+    GitHubAuthConfig(access_token="secret"),
 ) as client:
     workspaces = await client.list_workspaces()
     projects = await client.list_projects()
     project = await client.get_project(projects[0].id)
 ```
+
+## Sources
+
+- [Jira projects overview](https://www.atlassian.com/software/jira/guides/projects/overview)
+- [Yandex Tracker queues](https://yandex.ru/support/tracker/en/queue-intro)
+- [Yandex Tracker native projects](https://yandex.ru/support/tracker/en/api-ref/projects/get-project)
+- [GitHub repositories](https://docs.github.com/en/rest/repos/repos)

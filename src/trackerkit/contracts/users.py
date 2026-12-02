@@ -7,4 +7,3 @@ class UserCapability(ABC):
     @abstractmethod
     async def list_users(self) -> list[User]:
         raise NotImplementedError
-

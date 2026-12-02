@@ -4,8 +4,9 @@ from typing import Any
 from urllib.parse import urlparse
 
 from trackerkit.contracts.auth import GitHubAuthConfig
-from trackerkit.domain.enums import RelationType
-from trackerkit.domain.errors import ProviderCapabilityError, ProviderError
+from trackerkit.contracts.config import ConnectionOptions, ExecutionOptions, ProviderOptions
+from trackerkit.domain.enums import Capability, Provider, RelationType
+from trackerkit.domain.errors import ConfigurationError, ProviderCapabilityError, ProviderError
 from trackerkit.domain.models import (
     Comment,
     ConnectionDiagnostic,
@@ -22,8 +23,10 @@ from trackerkit.domain.models import (
     UpdateTaskInput,
     Workspace,
 )
-from trackerkit.domain.relation_mapping import RelationMappingConfig
+from trackerkit.domain.results import TaskCount, TaskWriteResult
+from trackerkit.domain.task_write import build_task_write_result
 from trackerkit.providers.base import BaseTaskTrackerAdapter
+from trackerkit.providers.github.config import GitHubOptions
 from trackerkit.providers.github.errors import GitHubForbiddenError, GitHubNotFoundError
 from trackerkit.providers.github.fields import GitHubIssueCatalog, build_catalog
 from trackerkit.providers.github.identifiers import GitHubTaskHandle
@@ -34,14 +37,42 @@ from trackerkit.providers.github.transport import GitHubTransport
 
 
 class GitHubClient(BaseTaskTrackerAdapter):
+    provider = Provider.GITHUB
     provider_name = "GitHub"
+    supported_capabilities = frozenset(
+        {
+            Capability.LIST_WORKSPACES,
+            Capability.GET_PROJECT,
+            Capability.LIST_PROJECTS,
+            Capability.GET_TASK,
+            Capability.LIST_TASKS,
+            Capability.COUNT_TASKS,
+            Capability.CREATE_TASK,
+            Capability.UPDATE_TASK,
+            Capability.DELETE_TASK,
+            Capability.LIST_COMMENTS,
+            Capability.CREATE_COMMENT,
+            Capability.LIST_RELATIONS,
+            Capability.LIST_RELATIONS_MANY,
+            Capability.CREATE_RELATION,
+            Capability.UPDATE_RELATION,
+            Capability.DELETE_RELATION,
+        }
+    )
 
     def __init__(
         self,
         config: GitHubAuthConfig,
-        relation_mapping: RelationMappingConfig | None = None,
+        *,
+        options: ProviderOptions | None = None,
+        connection: ConnectionOptions | None = None,
+        execution: ExecutionOptions | None = None,
     ) -> None:
-        self._transport = GitHubTransport(config)
+        if options is not None and not isinstance(options, GitHubOptions):
+            raise ConfigurationError("GitHubClient requires GitHubOptions.")
+        effective_execution = execution or ExecutionOptions()
+        super().__init__(max_concurrency=effective_execution.max_concurrency or 10)
+        self._transport = GitHubTransport(config, connection, effective_execution)
         self._mapper = GitHubMapper()
         self._queries = GitHubQueryBuilder()
         self._relations = GitHubRelationPolicy()
@@ -143,7 +174,7 @@ class GitHubClient(BaseTaskTrackerAdapter):
         )
         return [self._mapper.to_task(issue, repository) for issue in issues]
 
-    async def count_tasks(self, query: TaskQuery | None = None) -> int:
+    async def count_tasks(self, query: TaskQuery | None = None) -> TaskCount:
         effective_query = query or TaskQuery()
         project_id = self._require_project_id(effective_query.project_id)
         repository = await self._get_repository(project_id)
@@ -151,9 +182,9 @@ class GitHubClient(BaseTaskTrackerAdapter):
             str(repository["full_name"]),
             effective_query,
         )
-        return await self._transport.count_issues(search_query)
+        return TaskCount(value=await self._transport.count_issues(search_query))
 
-    async def create_task(self, payload: CreateTaskInput) -> Task:
+    async def create_task(self, payload: CreateTaskInput) -> TaskWriteResult:
         project_id = self._require_project_id(payload.project_id)
         repository = await self._get_repository(project_id)
         catalog = await self._catalog_for(repository, payload)
@@ -177,9 +208,9 @@ class GitHubClient(BaseTaskTrackerAdapter):
         if await self._write_issue_fields(repository, number, catalog, payload):
             issue = await self._transport.get_issue(repository, number)
         issue = await self._with_field_values(repository, number, issue)
-        return self._mapper.to_task(issue, repository)
+        return build_task_write_result(self._mapper.to_task(issue, repository), payload)
 
-    async def update_task(self, task_id: str, payload: UpdateTaskInput) -> Task:
+    async def update_task(self, task_id: str, payload: UpdateTaskInput) -> TaskWriteResult:
         handle = GitHubTaskHandle.parse(task_id)
         issue, repository = await self._read_issue(handle)
         catalog = await self._catalog_for(repository, payload)
@@ -209,7 +240,7 @@ class GitHubClient(BaseTaskTrackerAdapter):
         if await self._write_issue_fields(repository, handle.issue_number, catalog, payload):
             issue = await self._transport.get_issue(repository, handle.issue_number)
         issue = await self._with_field_values(repository, handle.issue_number, issue)
-        return self._mapper.to_task(issue, repository)
+        return build_task_write_result(self._mapper.to_task(issue, repository), payload)
 
     async def delete_task(self, task_id: str) -> None:
         handle = GitHubTaskHandle.parse(task_id)
@@ -487,14 +518,7 @@ class GitHubClient(BaseTaskTrackerAdapter):
         relation_id: str,
         payload: UpdateRelationInput,
     ) -> Relation:
-        await self.delete_relation(relation_id)
-        return await self.create_relation(
-            CreateRelationInput(
-                source_task_id=payload.source_task_id,
-                target_task_id=payload.target_task_id,
-                relation_type=payload.relation_type,
-            )
-        )
+        return await self._replace_relation(relation_id, payload)
 
     async def delete_relation(self, relation_id: str) -> None:
         relation = self._relations.parse_relation_id(relation_id)

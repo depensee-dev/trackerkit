@@ -1,8 +1,16 @@
 from typing import Any
 
 from trackerkit.contracts.auth import JiraAuthConfig
-from trackerkit.domain.enums import RelationType, TaskPriority, TaskState, TaskWorkType
-from trackerkit.domain.errors import ProviderCapabilityError, ProviderError
+from trackerkit.contracts.config import ConnectionOptions, ExecutionOptions, ProviderOptions
+from trackerkit.domain.enums import (
+    Capability,
+    Provider,
+    RelationType,
+    TaskPriority,
+    TaskState,
+    TaskWorkType,
+)
+from trackerkit.domain.errors import ConfigurationError, ProviderCapabilityError, ProviderError
 from trackerkit.domain.models import (
     Comment,
     ConnectionDiagnostic,
@@ -19,8 +27,10 @@ from trackerkit.domain.models import (
     UpdateTaskInput,
     Workspace,
 )
-from trackerkit.domain.relation_mapping import RelationMappingConfig
+from trackerkit.domain.results import TaskCount, TaskWriteResult
+from trackerkit.domain.task_write import build_task_write_result
 from trackerkit.providers.base import BaseTaskTrackerAdapter
+from trackerkit.providers.jira.config import JiraOptions
 from trackerkit.providers.jira.mappers import JiraMapper
 from trackerkit.providers.jira.metadata import (
     priority_name,
@@ -33,20 +43,53 @@ from trackerkit.providers.jira.transport import JiraTransport
 
 
 class JiraClient(BaseTaskTrackerAdapter):
+    provider = Provider.JIRA
     provider_name = "Jira"
+    supported_capabilities = frozenset(
+        {
+            Capability.LIST_WORKSPACES,
+            Capability.GET_PROJECT,
+            Capability.LIST_PROJECTS,
+            Capability.CREATE_PROJECT,
+            Capability.UPDATE_PROJECT,
+            Capability.DELETE_PROJECT,
+            Capability.GET_TASK,
+            Capability.LIST_TASKS,
+            Capability.COUNT_TASKS,
+            Capability.CREATE_TASK,
+            Capability.UPDATE_TASK,
+            Capability.DELETE_TASK,
+            Capability.LIST_COMMENTS,
+            Capability.CREATE_COMMENT,
+            Capability.LIST_RELATIONS,
+            Capability.LIST_RELATIONS_MANY,
+            Capability.CREATE_RELATION,
+            Capability.UPDATE_RELATION,
+            Capability.DELETE_RELATION,
+        }
+    )
 
     def __init__(
         self,
         config: JiraAuthConfig,
-        relation_mapping: RelationMappingConfig | None = None,
+        *,
+        options: ProviderOptions | None = None,
+        connection: ConnectionOptions | None = None,
+        execution: ExecutionOptions | None = None,
     ) -> None:
-        self._transport = JiraTransport(config)
+        if options is not None and not isinstance(options, JiraOptions):
+            raise ConfigurationError("JiraClient requires JiraOptions.")
+        super().__init__(max_concurrency=1)
+        effective_options = options or JiraOptions()
+        self._transport = JiraTransport(config, effective_options, connection, execution)
         self._mapper = JiraMapper(config.base_url)
         self._queries = JiraQueryBuilder()
-        effective_mapping = relation_mapping or RelationMappingConfig()
-        self._relations = JiraRelationPolicy(effective_mapping.jira)
+        self._relations = JiraRelationPolicy(effective_options.relation_mapping)
         self._priority_names: dict[str, str] | None = None
         self._issue_type_names: dict[str, dict[str, str]] = {}
+
+    async def close(self) -> None:
+        await self._transport.close()
 
     async def check_connection(self) -> bool:
         return await self._transport.check_connection()
@@ -60,14 +103,22 @@ class JiraClient(BaseTaskTrackerAdapter):
 
     async def list_tasks(self, query: TaskQuery | None = None) -> list[Task]:
         jql, fields = self._queries.build_task_search(query)
-        issues = await self._transport.search_issues(jql, fields)
+        issues = await self._transport.search_issues(
+            jql,
+            fields,
+            query.limit if query else None,
+            bounded=self._queries.is_bounded(query),
+        )
         return [self._mapper.to_task(issue) for issue in issues]
 
-    async def count_tasks(self, query: TaskQuery | None = None) -> int:
+    async def count_tasks(self, query: TaskQuery | None = None) -> TaskCount:
         jql, _ = self._queries.build_task_search(query)
-        return await self._transport.count_issues(jql)
+        return await self._transport.count_issues(
+            jql,
+            bounded=self._queries.is_bounded(query),
+        )
 
-    async def create_task(self, payload: CreateTaskInput) -> Task:
+    async def create_task(self, payload: CreateTaskInput) -> TaskWriteResult:
         if payload.project_id is None:
             raise ProviderCapabilityError("Jira task creation requires project_id.")
         issue_type = await self._issue_type_name(payload.project_id, payload.work_type)
@@ -88,9 +139,9 @@ class JiraClient(BaseTaskTrackerAdapter):
         issue = await self._transport.create_issue(fields)
         await self._apply_state(issue, payload.status_id, payload.state)
         refreshed = await self._transport.get_issue(issue.key, self._queries.task_fields)
-        return self._mapper.to_task(refreshed)
+        return build_task_write_result(self._mapper.to_task(refreshed), payload)
 
-    async def update_task(self, task_id: str, payload: UpdateTaskInput) -> Task:
+    async def update_task(self, task_id: str, payload: UpdateTaskInput) -> TaskWriteResult:
         issue = await self._transport.get_issue(task_id, self._queries.task_fields)
         fields: dict[str, Any] = {}
         if payload.provides("title") and payload.title is not None:
@@ -123,7 +174,7 @@ class JiraClient(BaseTaskTrackerAdapter):
         changed_state = await self._apply_state(issue, payload.status_id, payload.state)
         if changed_state:
             issue = await self._transport.get_issue(task_id, self._queries.task_fields)
-        return self._mapper.to_task(issue)
+        return build_task_write_result(self._mapper.to_task(issue), payload)
 
     async def list_comments(self, task_id: str) -> list[Comment]:
         comments = await self._transport.list_comments(task_id)
@@ -288,14 +339,11 @@ class JiraClient(BaseTaskTrackerAdapter):
         relation_id: str,
         payload: UpdateRelationInput,
     ) -> Relation:
-        await self.delete_relation(relation_id)
-        return await self.create_relation(
-            CreateRelationInput(
-                source_task_id=payload.source_task_id,
-                target_task_id=payload.target_task_id,
-                relation_type=payload.relation_type,
+        if self._relations.parse_structural_relation_id(relation_id) is not None:
+            raise ProviderCapabilityError(
+                "Jira structural 'contains' relations cannot be replaced safely via this adapter."
             )
-        )
+        return await self._replace_relation(relation_id, payload)
 
     async def delete_relation(self, relation_id: str) -> None:
         structural_relation = self._relations.parse_structural_relation_id(relation_id)

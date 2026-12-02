@@ -1,246 +1,213 @@
-# Auth
+# Authentication, configuration, and lifecycle
 
-## Signature
+## Client construction
+
 ```python
 TrackerClient(
-    provider: str,
-    auth_data: dict,
-    connection_timeout: float = 3.0,
-    max_retries: int = 0,
-    relation_mapping: RelationMappingConfig | None = None,
-    connection_check_ttl: float = 30.0,
-    verify_each_call: bool = False,
+    auth: ProviderAuthConfig,
+    *,
+    options: ProviderOptions | None = None,
+    connection: ConnectionOptions | None = None,
+    execution: ExecutionOptions | None = None,
 )
-await client.check_connection() -> bool
-await client.ensure_connection() -> None
-await client.get_connection_diagnostic() -> ConnectionDiagnostic
-client.invalidate_connection_cache() -> None
-await client.close() -> None
 ```
 
-`TrackerClient` is also an async context manager. Use `async with` or call
-`close()` explicitly so the GitHub HTTP transport releases its connections.
+Configuration is separated by responsibility:
 
-## Providers
-- `jira`
-- `yandex_tracker`
-- `github`
+- `auth` contains the provider, endpoint, and credentials;
+- `options` contains provider-specific behavior such as Jira deployment and relation mapping;
+- `connection` controls request timeouts and connection checks;
+- `execution` controls transport concurrency and retries.
 
-## Jira
+Auth configs reject unknown fields. They do not contain timeouts, concurrency, or retry settings.
 
-### `auth_data`
-- `base_url`: `str`
-- `email`: `str | None`
-- `api_token`: `str | None`
-- `access_token`: `str | None`
+## Common options
 
-### Validation
-- required: `base_url`
-- required: one of `api_token` or `access_token`
-- `JiraClient` uses token auth only
-- pass Jira token in `access_token` or `api_token`
-
-### Example
 ```python
-from trackerkit import TrackerClient
+from trackerkit import ConnectionOptions, ExecutionOptions
 
-client = TrackerClient(
-    provider="jira",
-    auth_data={
-        "base_url": "https://your-domain.atlassian.net",
-        "access_token": "secret",
-    },
-    connection_timeout=3,
+connection = ConnectionOptions(
+    timeout_seconds=3.0,
+    check_ttl_seconds=30.0,
+    verify_each_call=False,
+)
+execution = ExecutionOptions(
+    max_concurrency=None,
     max_retries=0,
 )
 ```
 
-## Yandex Tracker
+- `timeout_seconds` applies to provider requests and must be positive.
+- `check_ttl_seconds=0` disables the successful-check cache.
+- `verify_each_call=True` forces a fresh check before every business operation.
+- `max_concurrency=None` selects the provider default: `1` for Jira/Yandex and `10` for GitHub. Jira and Yandex accept only `1` or `None` because their synchronous SDK clients are serialized. GitHub accepts `1..100`.
+- `max_retries=0` disables additional retries everywhere. Jira/Yandex pass the value to their SDK retry policy. GitHub retries only `GET` requests on network errors and HTTP `429`, `502`, `503`, or `504`; numeric `Retry-After` is honored. Non-idempotent GitHub writes are not automatically retried.
 
-### `auth_data`
-- `token`: `str | None`
-- `iam_token`: `str | None`
-- `org_id`: `str | None`
-- `cloud_org_id`: `str | None`
+Invalid option values raise `ConfigurationError`.
 
-### Validation
-- required: one of `token` or `iam_token`
-- required: one of `org_id` or `cloud_org_id`
+## Jira
 
-### Example
+### Cloud with an Atlassian API token
+
 ```python
-from trackerkit import TrackerClient
+from trackerkit import (
+    ConnectionOptions,
+    JiraAuthConfig,
+    JiraDeployment,
+    JiraOptions,
+    TrackerClient,
+)
 
 client = TrackerClient(
-    provider="yandex_tracker",
-    auth_data={
-        "token": "oauth-token",
-        "org_id": "your-org-id",
-    },
-    connection_timeout=3,
+    JiraAuthConfig(
+        base_url="https://your-domain.atlassian.net",
+        email="you@example.com",
+        api_token="secret",
+    ),
+    options=JiraOptions(deployment=JiraDeployment.CLOUD),
+    connection=ConnectionOptions(timeout_seconds=10),
 )
 ```
 
+`email + api_token` selects HTTP Basic authentication, as required for Jira Cloud API tokens. An API token without `email` is rejected.
+
+### Server / Data Center with a bearer PAT
+
+```python
+client = TrackerClient(
+    JiraAuthConfig(
+        base_url="https://jira.example.com",
+        access_token="personal-access-token",
+    )
+)
+```
+
+`access_token` selects Bearer authentication. `email` is not accepted together with `access_token` because it would be unused.
+
+### Deployment selection
+
+`JiraOptions.deployment` accepts:
+
+- `JiraDeployment.AUTO` (default): construct the SDK with `get_server_info=True` and select Cloud or Data Center behavior from `deploymentType`;
+- `CLOUD`: skip the server-info request and use enhanced search directly;
+- `DATA_CENTER`: skip the server-info request and use the legacy search API.
+
+SDK construction, including the optional server-info request, runs in the worker thread rather than on the event loop.
+
+Cloud search and count require at least one restrictive filter: `project_id`, `assignee_id`, `status_id`, or `updated_since`. Data Center retains unbounded JQL support.
+
+## Yandex Tracker
+
+```python
+from trackerkit import TrackerClient, YandexTrackerAuthConfig
+
+client = TrackerClient(
+    YandexTrackerAuthConfig(
+        token="oauth-token",
+        org_id="your-org-id",
+    )
+)
+```
+
+Provide exactly one of `token` or `iam_token`, and exactly one of `org_id` or `cloud_org_id`. IAM tokens require `cloud_org_id`.
+
 ## GitHub
 
-### `auth_data`
-- `access_token`: `str`, required
-- `base_url`: `str`, default `https://api.github.com`
-- `api_version`: `str`, default `2026-03-10`
-- `max_concurrency`: `int`, default `10`, allowed range `1..100`
-
-The current connection and repository discovery flow uses `/user`, `/user/orgs`,
-and `/user/repos`. Use a personal access token or a GitHub/OAuth App **user**
-access token. GitHub App installation access tokens are not supported by this
-flow yet.
-
-For read-only access to issues, grant repository `Issues: read` and `Metadata:
-read`. Issue and relation writes require `Issues: write`. Repository discovery
-only returns repositories visible to the configured token. Organization SSO or
-repository selection policies can further restrict the result.
-
-The adapter pins `X-GitHub-Api-Version` and targets the current GitHub.com APIs,
-including related issues, dependencies, and sub-issues. Compatibility with a
-particular GitHub Enterprise Server version must be verified separately when
-using a custom `base_url`.
-
-### Example
 ```python
-from trackerkit import GitHubAuthConfig, TrackerClient
+from trackerkit import ExecutionOptions, GitHubAuthConfig, TrackerClient
 
-config = GitHubAuthConfig(
-    access_token="secret",
-    max_concurrency=10,
+client = TrackerClient(
+    GitHubAuthConfig(
+        access_token="secret",
+        base_url="https://api.github.com",
+        api_version="2026-03-10",
+    ),
+    execution=ExecutionOptions(max_concurrency=10),
 )
+```
 
+Use a personal access token or a GitHub/OAuth App **user** access token. GitHub App installation tokens are not supported by the current `/user`, `/user/orgs`, and `/user/repos` discovery flow.
+
+For read-only issue access, grant repository `Issues: read` and `Metadata: read`. Creating and updating issues, comments, and relations requires `Issues: write`.
+
+Permanent `delete_task()` has a separate permission boundary. In a personal-account repository, only the account owner can delete issues. In an organization repository, the account needs admin/owner permission and the organization must allow issue deletion. `Issues: write` alone is therefore not a guarantee that `delete_task()` will succeed.
+
+The token must also include the target repository and, where applicable, be authorized for organization SSO. GitHub Enterprise compatibility must be checked separately when using a custom `base_url`.
+
+## Provider options
+
+Provider options live with their adapters, not in the shared domain models.
+
+- `JiraOptions`: `deployment` and `relation_mapping`;
+- `YandexTrackerOptions`: `relation_mapping`;
+- `GitHubOptions`: currently empty.
+
+`JiraOptions.from_env()` is an opt-in helper for examples and hosts that deliberately use environment configuration. Supported keys are `JIRA_DEPLOYMENT`, `JIRA_RELATES_LINK_TYPES`, `JIRA_BLOCKS_LINK_TYPES`, `JIRA_CONTAINS_LINK_TYPES`, and `JIRA_CONTAINS_MODE`. The library itself never loads `.env` files.
+
+See [relations.md](relations.md) for mapping examples.
+
+## Connection diagnostics and caching
+
+```python
+await client.check_connection() -> bool
+await client.ensure_connection() -> None
+await client.get_connection_diagnostic() -> ConnectionDiagnostic
+client.invalidate_connection_cache() -> None
+```
+
+Business methods call the connection guard before provider operations.
+
+- A successful check is cached for `check_ttl_seconds`.
+- Concurrent cache misses share one in-flight check.
+- A successful explicit `check_connection()` or `get_connection_diagnostic()` also populates the cache.
+- Explicit diagnostics always perform a fresh provider probe; they do not return a cached diagnostic.
+- Invalidation increments a generation counter, so completion of an older in-flight probe cannot restore stale success.
+- A failed guarded check raises a normalized error based on `ConnectionDiagnostic.error_kind`.
+
+## Concurrency and shutdown
+
+Use one client within one asyncio event loop. Do not share an instance across event loops.
+
+- Jira/Yandex serialize SDK calls, including lazy client construction and pagination.
+- Cancellation of a facade operation waits for the underlying synchronous SDK call to finish before resources can be closed.
+- GitHub limits concurrent HTTP requests per transport.
+- `close()` and `async with` shutdown are idempotent. Shutdown stops new operations, waits for active operations, and then closes provider resources.
+- Operations submitted after shutdown starts raise `ClientClosedError`.
+
+```python
 async with TrackerClient(
-    provider="github",
-    auth_data=config.model_dump(),
-    connection_timeout=3,
+    GitHubAuthConfig(access_token="secret"),
 ) as client:
     await client.ensure_connection()
 ```
 
+## Capabilities
+
+```python
+from trackerkit import Capability
+
+if client.supports(Capability.LIST_RELATIONS_MANY):
+    batch = await client.list_relations_many(task_ids)
+```
+
+`supports()` reports operation-level support. It does not prove that a particular project has a custom field or that the current token has permission. Unsupported operations still raise `ProviderCapabilityError`; `supports()` adds discovery rather than replacing exceptions.
+
 ## Errors
-- `ConfigurationError` if required auth fields are missing
-- `AuthenticationError` if the client is disconnected or provider auth is invalid
-- `ConfigurationError` or enum coercion `ValueError` if `provider` is not supported
-- GitHub HTTP errors are normalized to `AuthenticationError` or `ProviderError`;
-  rate-limit responses retain `Retry-After` / reset details in the message
 
-## Connection Options
-- `connection_timeout` controls provider request timeout in seconds
-- `max_retries` controls additional retry attempts for Jira transport; GitHub currently reports rate limits instead of automatically waiting
-- `relation_mapping` overrides default relation normalization and provider link mapping for Jira/Yandex
-- `connection_check_ttl` (seconds) caches a successful auth check; `0` disables caching
-- `verify_each_call` forces a fresh provider auth check before every business call
-- these connection-guard options are passed separately from `auth_data`
-- defaults are defined on `TrackerClient`, not in environment variables
-- current defaults: `connection_timeout=3.0`, `max_retries=0`, `connection_check_ttl=30.0`, `verify_each_call=False`
-- `connection_timeout <= 0`, `max_retries < 0`, and `connection_check_ttl < 0` raise `ConfigurationError`
+All expected provider failures derive from `TrackerClientError` (`TrackerKitError` remains an alias).
 
-## Capability Scope
-- `workspaces`, `projects`, and `tasks` are implemented by Jira, Yandex Tracker, and GitHub
-- relation CRUD is implemented by all three providers
-- GitHub issue create, update, and delete are implemented. Delete uses the GraphQL `deleteIssue` mutation and the issue `node_id`
-- Priority, work type, and start/due dates are written when the repository owner defines the matching issue type or issue field. A missing field is left unset
-- GitHub repository create/update/delete is unsupported in the current adapter
-- `list_users` is still unsupported and raises `ProviderCapabilityError`. `list_comments` and `create_comment` are implemented for Jira, Yandex Tracker, and GitHub
+| Error | Meaning |
+| --- | --- |
+| `ConfigurationError` | Invalid credentials or client options |
+| `AuthenticationError` | Authentication failed or access was denied |
+| `ProviderCapabilityError` | The operation or provider-specific constraint is unsupported |
+| `ProviderError` | Other provider or transport failure |
+| `ConflictError` | A provider rejected a conflicting write, including Yandex `If-Match` failures |
+| `RateLimitError` | Provider rate limit; optional `retry_after_seconds` is preserved |
+| `ClientClosedError` | Operation was attempted after shutdown started |
 
-## Relation Mapping
-- `RelationMappingConfig` is an optional runtime config for Jira/Yandex relation semantics
-- the primary path is explicit config construction and passing it into `TrackerClient`
-- `RelationMappingConfig.from_env()` is an opt-in helper for examples, tests, or host services that intentionally use environment-based settings
-- by default:
-  - Jira maps `relates` and `blocks` through issue links
-  - Jira maps `contains` through structural hierarchy
-  - Yandex Tracker maps `relates`, `blocks`, and `contains` through native link values
-  - GitHub maps them to related issues, dependencies, and sub-issues without configurable labels
-- pass a custom config only when provider defaults do not match your workspace setup
+Programming errors such as an invalid mapper assumption are not blanket-wrapped as provider errors.
 
-### Example
-```python
-from trackerkit import (
-    JiraContainsMode,
-    JiraLinkTypeMapping,
-    JiraRelationMappingConfig,
-    RelationMappingConfig,
-    RelationType,
-    TrackerClient,
-)
+## Factory extensions
 
-relation_mapping = RelationMappingConfig(
-    jira=JiraRelationMappingConfig(
-        contains_mode=JiraContainsMode.HYBRID,
-        contains_link_mappings=(
-            JiraLinkTypeMapping(
-                relation_type=RelationType.CONTAINS,
-                type_name="Contains",
-                outward_label="contains",
-                inward_label="is contained by",
-            ),
-        ),
-    )
-)
-
-client = TrackerClient(
-    provider="jira",
-    auth_data={
-        "base_url": "https://your-domain.atlassian.net",
-        "access_token": "secret",
-    },
-    relation_mapping=relation_mapping,
-)
-```
-
-## Diagnostics
-- `TrackerClient(...)` validates configuration immediately and raises `ConfigurationError` for invalid common options
-- provider network calls are lazy and usually start on `check_connection()` or the first business method call
-- `check_connection()` returns only `bool`
-- `ensure_connection()` writes a named library log entry on failure and raises a normalized domain error
-- `get_connection_diagnostic()` returns structured connection details with `provider`, `is_connected`, `error_kind`, `error_type`, and `message`
-
-## Connection Guard
-- facade methods call `ensure_connection()` before provider operations
-- a successful auth check is cached for `connection_check_ttl` seconds, so subsequent
-  calls within the window do not pay an extra provider round-trip
-- pass `verify_each_call=True` if your host service needs strict per-call verification
-- after out-of-band auth changes (e.g. token rotation) call `invalidate_connection_cache()`
-  to force the next call to re-verify
-- if connection is invalid, the facade raises a normalized domain error based on the real diagnostic cause
-
-## Internal Notes
-- provider adapters are split into `transport`, `queries`, `mappers`, and `errors`
-- the public `TrackerClient` facade stays thin and delegates to provider capabilities
-- auth configs and shared DTOs remain `Pydantic` models
-- the public API of the library is async
-- provider transports may use native async clients or wrap sync SDKs internally
-- GitHub uses a native `httpx.AsyncClient` and an adapter-local concurrency limiter
-- the library does not load `.env` files; configuration is injected from the host service
-- env-based helpers read process environment only when called explicitly
-- local `examples/` may load `.env.example` and `.env` only for manual development runs
-- auth credentials in examples are loaded with precedence: process environment -> `.env` -> `.env.example`
-
-## Host Service Example
-```python
-from pydantic_settings import BaseSettings, SettingsConfigDict
-
-from trackerkit import TrackerClient
-
-
-class TrackerSettings(BaseSettings):
-    model_config = SettingsConfigDict(
-        env_file=".env",
-        env_file_encoding="utf-8",
-    )
-
-    github_token: str
-
-
-settings = TrackerSettings()
-
-client = TrackerClient(
-    provider="github",
-    auth_data={"access_token": settings.github_token},
-)
-```
+`TaskTrackerClientFactory.register(provider, config_cls, client_cls)` accepts string provider IDs as well as built-in `Provider` values. A registered client receives the auth config plus `options`, `connection`, and `execution` keyword arguments and implements `TaskTrackerClient`. `TrackerClient` no longer coerces every provider ID into the built-in enum.

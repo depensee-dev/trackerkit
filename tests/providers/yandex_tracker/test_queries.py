@@ -22,9 +22,7 @@ def test_build_search_params_scopes_queue_via_query_dsl() -> None:
 
 def test_build_search_params_combines_queue_with_other_filters() -> None:
     policy = YandexTrackerQueryPolicy()
-    params = policy.build_issue_search_params(
-        TaskQuery(project_id="MY", assignee_id="alice")
-    )
+    params = policy.build_issue_search_params(TaskQuery(project_id="MY", assignee_id="alice"))
     assert params["query"] == 'Queue: "MY" Assignee: "alice"'
 
 
@@ -42,9 +40,7 @@ def test_build_search_params_pushes_status_to_server() -> None:
 
 def test_build_search_params_combines_clauses_with_space() -> None:
     policy = YandexTrackerQueryPolicy()
-    params = policy.build_issue_search_params(
-        TaskQuery(assignee_id="alice", status_id="Done")
-    )
+    params = policy.build_issue_search_params(TaskQuery(assignee_id="alice", status_id="Done"))
     assert params["query"] == 'Assignee: "alice" Status: "Done"'
 
 

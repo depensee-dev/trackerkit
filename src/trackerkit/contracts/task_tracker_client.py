@@ -5,9 +5,10 @@ from trackerkit.contracts.projects import (
     ProjectWriteCapability,
     WorkspaceCapability,
 )
-from trackerkit.contracts.relations import RelationCapability
+from trackerkit.contracts.relations import RelationWriteCapability
 from trackerkit.contracts.tasks import TaskReadCapability, TaskWriteCapability
 from trackerkit.contracts.users import UserCapability
+from trackerkit.domain.enums import Capability, Provider
 
 
 class TaskTrackerClient(
@@ -19,7 +20,15 @@ class TaskTrackerClient(
     ProjectWriteCapability,
     UserCapability,
     CommentCapability,
-    RelationCapability,
+    RelationWriteCapability,
 ):
-    """Unified async port composed from small capability contracts."""
+    @property
+    def provider(self) -> Provider | str:
+        raise NotImplementedError
 
+    @property
+    def capabilities(self) -> frozenset[Capability]:
+        raise NotImplementedError
+
+    def supports(self, capability: Capability | str) -> bool:
+        return Capability(capability) in self.capabilities

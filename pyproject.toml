@@ -1,6 +1,6 @@
 [project]
 name = "trackerkit"
-version = "0.4.2"
+version = "0.5.0"
 description = "Unified async client library for Jira, Yandex Tracker, and GitHub integrations."
 readme = "README.md"
 requires-python = ">=3.12,<3.15"
@@ -23,6 +23,7 @@ dependencies = [
     "jira>=3.10.5,<4.0.0",
     "yandex-tracker-client>=2.10,<3.0",
     "httpx>=0.28.1,<1.0.0",
+    "requests>=2.32,<3.0",
 ]
 
 [project.urls]
@@ -46,6 +47,7 @@ build-backend = "poetry.core.masonry.api"
 target-version = "py312"
 line-length = 100
 src = ["src", "tests"]
+extend-exclude = [".wheel-check", "dist"]
 
 [tool.ruff.lint]
 select = [

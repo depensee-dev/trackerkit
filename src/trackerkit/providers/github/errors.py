@@ -1,6 +1,11 @@
 import httpx
 
-from trackerkit.domain.errors import AuthenticationError, ProviderError
+from trackerkit.domain.errors import (
+    AuthenticationError,
+    ConflictError,
+    ProviderError,
+    RateLimitError,
+)
 
 
 class GitHubNotFoundError(ProviderError):
@@ -36,8 +41,17 @@ def raise_github_error(response: httpx.Response, method: str, path: str) -> None
             error_message = f"{error_message}; rate limit resets at Unix timestamp {reset}"
     if response.status_code == 401:
         raise AuthenticationError(error_message)
+    if is_rate_limit:
+        retry_after = response.headers.get("retry-after")
+        try:
+            retry_after_seconds = float(retry_after) if retry_after is not None else None
+        except ValueError:
+            retry_after_seconds = None
+        raise RateLimitError(error_message, retry_after_seconds=retry_after_seconds)
     if response.status_code == 404:
         raise GitHubNotFoundError(error_message)
-    if response.status_code == 403 and not is_rate_limit:
+    if response.status_code == 403:
         raise GitHubForbiddenError(error_message)
+    if response.status_code == 409:
+        raise ConflictError(error_message)
     raise ProviderError(error_message)

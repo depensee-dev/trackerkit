@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from trackerkit.contracts.auth import GitHubAuthConfig
-from trackerkit.domain.enums import RelationType, TaskPriority, TaskState, TaskWorkType
+from trackerkit.domain.enums import RelationType, TaskField, TaskPriority, TaskState, TaskWorkType
 from trackerkit.domain.errors import ProviderCapabilityError, ProviderError
 from trackerkit.domain.models import (
     CreateCommentInput,
@@ -15,6 +15,7 @@ from trackerkit.domain.models import (
     UpdateProjectInput,
     UpdateTaskInput,
 )
+from trackerkit.domain.results import TaskCount
 from trackerkit.providers.github.client import GitHubClient
 from trackerkit.providers.github.identifiers import GitHubTaskHandle
 
@@ -103,7 +104,7 @@ async def test_count_tasks_uses_issue_search() -> None:
     client = _client()
     client._transport.count_issues.return_value = 7
     count = await client.count_tasks(TaskQuery(project_id="501", status_id="closed"))
-    assert count == 7
+    assert count == TaskCount(value=7)
     client._transport.count_issues.assert_awaited_once_with(
         "repo:octocat/project is:issue state:closed"
     )
@@ -113,10 +114,10 @@ async def test_count_tasks_uses_issue_search() -> None:
 async def test_create_task_supports_closed_status() -> None:
     repository = _repository()
     client = _client([repository])
-    created = _issue(repository=repository)
+    created = _issue(repository=repository, title="Demo", assignee={"login": "octocat"})
     client._transport.create_issue.return_value = created
     client._transport.update_issue.return_value = {**created, "state": "closed"}
-    task = await client.create_task(
+    result = await client.create_task(
         CreateTaskInput(
             title="Demo",
             description="Body",
@@ -125,7 +126,8 @@ async def test_create_task_supports_closed_status() -> None:
             status_id="closed",
         )
     )
-    assert task.status is not None and task.status.id == "closed"
+    assert result.task.status is not None and result.task.status.id == "closed"
+    assert result.ignored_fields == ()
     client._transport.create_issue.assert_awaited_once_with(
         repository,
         {"title": "Demo", "body": "Body", "assignees": ["octocat"]},
@@ -143,15 +145,16 @@ async def test_create_task_leaves_due_date_unset_when_the_field_is_missing() -> 
     client = _client([repository])
     client._transport.list_issue_types.return_value = []
     client._transport.list_issue_fields.return_value = []
-    client._transport.create_issue.return_value = _issue(repository=repository)
-    task = await client.create_task(
+    client._transport.create_issue.return_value = _issue(repository=repository, title="Demo")
+    result = await client.create_task(
         CreateTaskInput(
             title="Demo",
             project_id="501",
             due_date="2025-01-02T00:00:00Z",
         )
     )
-    assert task.due_date is None
+    assert result.task.due_date is None
+    assert result.ignored_fields == (TaskField.DUE_DATE,)
     client._transport.create_issue.assert_awaited_once()
     client._transport.add_issue_field_values.assert_not_awaited()
 
@@ -160,7 +163,7 @@ async def test_create_task_leaves_due_date_unset_when_the_field_is_missing() -> 
 async def test_create_task_writes_type_and_priority_when_the_repository_has_them() -> None:
     repository = _repository()
     client = _client([repository])
-    created = _issue(repository=repository)
+    created = _issue(repository=repository, title="Demo")
     client._transport.list_issue_types.return_value = [{"name": "Bug", "is_enabled": True}]
     client._transport.list_issue_fields.return_value = [
         {
@@ -182,7 +185,7 @@ async def test_create_task_writes_type_and_priority_when_the_repository_has_them
             }
         ],
     }
-    task = await client.create_task(
+    result = await client.create_task(
         CreateTaskInput(
             title="Demo",
             project_id="501",
@@ -190,9 +193,10 @@ async def test_create_task_writes_type_and_priority_when_the_repository_has_them
             work_type=TaskWorkType.BUG,
         )
     )
-    assert task.priority is TaskPriority.HIGH
-    assert task.work_type is TaskWorkType.BUG
-    assert task.state is TaskState.OPEN
+    assert result.task.priority is TaskPriority.HIGH
+    assert result.task.work_type is TaskWorkType.BUG
+    assert result.task.state is TaskState.OPEN
+    assert result.ignored_fields == ()
     client._transport.create_issue.assert_awaited_once_with(
         repository,
         {"title": "Demo", "type": "Bug"},
@@ -214,14 +218,16 @@ async def test_get_and_update_task_use_stable_handle() -> None:
         **issue,
         "title": "Updated",
         "state": "closed",
+        "assignee": {"login": "alice"},
     }
     fetched = await client.get_task(_task_id())
     assert fetched.title == "Demo issue"
-    updated = await client.update_task(
+    result = await client.update_task(
         _task_id(),
         UpdateTaskInput(title="Updated", status_id="closed", assignee_id="alice"),
     )
-    assert updated.title == "Updated"
+    assert result.task.title == "Updated"
+    assert result.ignored_fields == ()
     client._transport.update_issue.assert_awaited_once_with(
         repository,
         42,

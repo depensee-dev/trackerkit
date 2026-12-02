@@ -2,7 +2,7 @@ from typing import Any, ClassVar
 
 from trackerkit.domain.enums import RelationType
 from trackerkit.domain.models import CreateRelationInput, Relation
-from trackerkit.domain.relation_mapping import (
+from trackerkit.providers.yandex_tracker.config import (
     YandexTrackerRelationMapping,
     YandexTrackerRelationMappingConfig,
 )

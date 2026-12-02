@@ -3,18 +3,15 @@
 Unified async client library for Jira, Yandex Tracker, and GitHub integrations.
 
 ## Status
+
 - early-stage internal library;
-- API and provider coverage may still evolve;
-- actively developed against a shared contract for Jira, Yandex Tracker, and GitHub.
+- current package version: **0.5.0**;
+- maintained providers: Jira, Yandex Tracker, GitHub Issues;
+- API and provider coverage may continue to evolve.
 
-### Asana removal
-
-Asana was removed in `0.4.0`, including the adapter and runtime dependency.
-Applications that still need it should use `trackerkit>=0.3.0,<0.4.0`.
+Version 0.5.0 is a breaking release focused on concurrency, lifecycle, Jira Cloud support, and explicit result semantics. See [migration from 0.4.x](docs/migration-0.5.md) and [CHANGELOG.md](CHANGELOG.md). Asana was removed in 0.4.0.
 
 ## Installation
-
-Install from PyPI:
 
 ```bash
 pip install trackerkit
@@ -23,258 +20,186 @@ pip install trackerkit
 Install from a Git tag:
 
 ```bash
-pip install "git+https://github.com/depensee-dev/trackerkit.git@v0.4.2"
+pip install "git+https://github.com/depensee-dev/trackerkit.git@v0.5.0"
 ```
 
-Install from the `main` branch:
-
-```bash
-pip install "git+https://github.com/depensee-dev/trackerkit.git@main"
-```
-
-## Local development
+For local development:
 
 ```bash
 poetry install
-```
-
-Install from the current project directory:
-
-```bash
+# or
 pip install .
 ```
 
 ## Goals
-- provide one common contract for supported task trackers;
-- hide provider-specific SDK and HTTP details from the main backend;
-- expose only shared entities and operations;
-- keep the design extensible and testable.
 
-## Supported providers
-- Jira
-- Yandex Tracker
-- GitHub (Issues and repository-backed projects)
+- provide one async contract for supported task trackers;
+- hide provider SDK, HTTP, retry, and concurrency details from the host;
+- expose shared entities and explicit provider capabilities;
+- make connection and resource lifecycle safe under concurrent use;
+- keep provider-specific behavior in provider adapters.
 
 ## Current scope
-- one facade client per one selected task tracker;
-- common async client contract;
-- shared models for tasks, projects, users, comments, relations, and statuses;
-- provider auth configs;
-- real provider adapters for `workspaces`, `projects`, and `tasks`;
-- relation CRUD for all three providers;
-- users are modeled in the shared contract, but provider adapters still report `list_users` as unsupported; comments can be listed and created;
-- client factory and explicit HTTP resource cleanup.
 
-GitHub supports issue create, update, and delete. Delete uses the GraphQL
-`deleteIssue` mutation. Priority, work type, and
-start/due dates are written only when the repository owner has a matching
-issue type or issue field; otherwise the returned task leaves that value unset.
-GitHub project write operations (repository create/update/delete) currently raise
-`ProviderCapabilityError`.
+- shared models for workspaces, projects, tasks, users, comments, statuses, and relations;
+- project and task reads/writes subject to documented provider limits;
+- relation CRUD and bounded batch relation reads with per-task failures;
+- exactness-aware task counts;
+- explicit ignored fields in task write results;
+- runtime operation discovery through `client.supports(...)`;
+- single-flight connection checks with generation-safe invalidation;
+- serialized synchronous SDK transports and coordinated asynchronous shutdown;
+- Jira Cloud enhanced search and Data Center legacy search through separate strategies;
+- provider factory with string-based extension IDs.
+
+GitHub repository writes and user listing remain unsupported. Yandex direct issue deletion remains unsupported. Comments can be listed and created for all three providers.
+
+## Quick start
+
+```python
+from trackerkit import (
+    ExecutionOptions,
+    GitHubAuthConfig,
+    TaskQuery,
+    TrackerClient,
+)
+
+async with TrackerClient(
+    GitHubAuthConfig(access_token="secret"),
+    execution=ExecutionOptions(max_concurrency=10),
+) as client:
+    projects = await client.list_projects()
+    tasks = await client.list_tasks(TaskQuery(project_id=projects[0].id))
+    relations = await client.list_relations_many(task.id for task in tasks)
+
+    for relation in relations.relations:
+        print(relation)
+    for task_id, error in relations.failures.items():
+        print(f"Could not read {task_id}: {error}")
+```
+
+Configuration is split by responsibility:
+
+- `ProviderAuthConfig`: provider, endpoint, credentials;
+- `ProviderOptions`: provider-specific behavior;
+- `ConnectionOptions`: timeouts and connection checks;
+- `ExecutionOptions`: concurrency and retries.
+
+Jira Cloud uses `email + api_token` with Basic authentication. Jira Server/Data Center uses `access_token` with Bearer authentication. See [docs/auth.md](docs/auth.md).
+
+## Result semantics
+
+### Counts
+
+`count_tasks()` returns `TaskCount(value, is_exact)`. Jira Cloud uses the approximate-count endpoint and returns `is_exact=False`; the other built-in count paths return exact values.
+
+### Task writes
+
+`create_task()` and `update_task()` return `TaskWriteResult`:
+
+```python
+result = await client.create_task(payload)
+created = result.task
+print(result.ignored_fields)
+```
+
+`ignored_fields` identifies explicitly requested fields that were not applied. It makes missing provider fields, unsupported start dates, unavailable mappings, and unapplied status transitions visible to callers.
+
+### Relation batches
+
+`list_relations_many()` returns `RelationBatch(relations, failures)`. Relations are deduplicated by semantic edge; failures are normalized per-task `TrackerClientError` instances. A partial failure does not discard successful reads.
 
 ## Internal architecture
-- capability-based contracts instead of one monolithic provider interface;
-- `TrackerClient` facade with centralized connection guard;
-- provider adapters split into `transport`, `queries`, `mappers`, and `errors`;
-- domain models and auth configs remain typed with `Pydantic`;
-- the public API stays async even when a provider transport uses a sync SDK under the hood;
-- GitHub uses native async REST via `httpx`, including the current sub-issue,
-  dependency, and related-issue endpoints.
+
+- `TrackerClient` implements `TaskTrackerClient` and delegates provider operations through an operation gate and `ConnectionGuard`.
+- `ConnectionGuard` owns TTL caching, single-flight probes, and invalidation generations.
+- `OperationGate` prevents new work during shutdown and waits for active operations.
+- `SyncSdkExecutor` serializes Jira/Yandex SDK access and prevents a cancelled coroutine from racing the remaining worker-thread call with shutdown.
+- Jira search is split into Cloud and Data Center strategies.
+- Provider adapters are split into `config`, `transport`, `queries`, `mappers`, `relations`, and `errors`.
+- Provider-specific relation mappings live in their provider packages, not in shared domain models.
+- GitHub uses native async REST via `httpx`, including sub-issues, dependencies, and related issues.
 
 ## Package layout
+
 ```text
 docs/
 examples/
 src/
 └── trackerkit/
-    ├── contracts/
-    ├── domain/
-    ├── factory/
-    ├── providers/
-    ├── tracker_client.py
-    └── __init__.py
-```
-
-## Usage
-```python
-from trackerkit import TrackerClient
-
-async with TrackerClient(
-    provider="github",
-    auth_data={"access_token": "secret"},
-    connection_timeout=3,
-) as client:
-    projects = await client.list_projects()
-```
-
-`GitHubAuthConfig` also accepts `base_url`, `api_version`, and `max_concurrency`.
-The defaults target GitHub.com with API version `2026-03-10`.
-
-## Development
-- Python `3.12+` (required — the codebase uses `from datetime import UTC` and
-  modern `X | Y` generics that need 3.10+ at minimum, and `UTC` since 3.11;
-  3.12 is the chosen lower bound to match `pydantic 2.12` and `ruff` defaults)
-- package manager: `poetry`
-- import root: `src`
-
-### Local checks
-Build the package locally:
-
-```bash
-python -m pip wheel . --no-deps
-```
-
-Lint and tests (after `poetry install`):
-
-```bash
-poetry run ruff check
-poetry run ruff format --check
-poetry run pytest
+    ├── contracts/       # auth, options, and capability ports
+    ├── domain/          # shared models, results, enums, and errors
+    ├── factory/         # provider registry
+    ├── providers/       # Jira, Yandex Tracker, GitHub
+    ├── connection.py    # connection guard
+    ├── _execution.py    # operation gate and sync SDK executor
+    └── tracker_client.py
+tests/
+└── contract/           # cross-provider contract and capability tests
 ```
 
 ## Service integration
-This library is designed to be embedded into a backend service.
 
-- the primary configuration path is explicit `TrackerClient` initialization;
-- the service loads configuration and passes typed `auth_data` into `TrackerClient`;
-- optional helpers such as `RelationMappingConfig.from_env()` read environment variables only when the host service or an example calls them explicitly;
-- connection behavior is configured via explicit `TrackerClient` arguments instead of `auth_data`;
-- provider-specific connection options such as GitHub `max_concurrency` live in `auth_data`;
-- only `examples/` load local env files for manual development checks;
-- close the facade with `close()` or `async with` so GitHub HTTP connections are released.
+- Construct typed auth configs explicitly in the host.
+- Keep provider options separate from credentials.
+- Use one client inside one asyncio event loop.
+- Close clients with `async with` or `close()` for every provider, not only GitHub.
+- Do not use approximate counts as a hard quota guarantee.
+- Treat `ignored_fields` and batch `failures` as part of the result, not as logging noise.
 
-### Pydantic settings example
-```python
-from pydantic_settings import BaseSettings, SettingsConfigDict
-
-from trackerkit import TrackerClient
-
-
-class GitHubSettings(BaseSettings):
-    model_config = SettingsConfigDict(
-        env_file=".env",
-        env_file_encoding="utf-8",
-    )
-
-    token: str
-
-
-settings = GitHubSettings()
-
-client = TrackerClient(
-    provider="github",
-    auth_data={"access_token": settings.token},
-    connection_timeout=3,
-)
-```
+The library does not load `.env` files. Only examples load them for manual development. `JiraOptions.from_env()` is an opt-in helper, not the primary configuration path.
 
 ## Documentation
-- `docs/auth.md` - authorization, client initialization, and lifecycle.
-- `docs/projects.md` - workspaces and project methods.
-- `docs/tasks.md` - task methods and task models.
-- `docs/relations.md` - relation semantics, mapping config, and CRUD behavior.
-- `ROADMAP.md` - status and priorities driven by the host product (Depensee).
-- `TECH_ROADMAP.md` - engineering debt, tests, and execution order.
-- `THIRD_PARTY_LICENSES.md` - direct runtime dependency license summary.
+
+- [Authentication, options, concurrency, and lifecycle](docs/auth.md)
+- [Workspaces and projects](docs/projects.md)
+- [Tasks, counts, and write results](docs/tasks.md)
+- [Relations, batching, mapping, and replacement](docs/relations.md)
+- [Migration from 0.4.x to 0.5.0](docs/migration-0.5.md)
+- [ROADMAP.md](ROADMAP.md)
+- [TECH_ROADMAP.md](TECH_ROADMAP.md)
+- [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)
 
 ## Examples
-- `examples/jira_example.py` - Jira auth, projects flow, task flow, and relation flow.
-- `examples/yandex_example.py` - Yandex Tracker auth, projects flow, task flow, and relation flow.
-- `examples/github_example.py` - GitHub auth, four tasks, task update, three relations, then cleanup. Requires `GITHUB_REPOSITORY`. Same pause-after-each-step flow as the Jira example. Pauses use `input()`.
 
-## Notes
-`src` is configured as the import root for the repository.
+- `examples/jira_example.py`: Jira auth selection, project/task flow, relation flow, ignored fields, and cleanup;
+- `examples/yandex_example.py`: temporary queue, tasks, relations, ignored fields, and cleanup;
+- `examples/github_example.py`: existing repository, four tasks, task update, relations, and cleanup.
 
-`Jira`, `Yandex Tracker`, and `GitHub` implement the shared `workspaces`,
-`projects`, and `tasks` contract, subject to the documented capability limits.
-All three implement relation CRUD for the core product relation types.
+Examples use environment variables and interactive pauses before external writes.
 
-## Entity Mapping
-`trackerkit` exposes a canonical task-tracker model.
-This model is grounded in provider documentation first, then normalized into a shared contract for the backend.
-Shared entities do not have to match provider-native names one to one.
-They are mapped by functional role in the workflow, and some shared entities are integration-level abstractions rather than native provider objects.
+The GitHub example requires `Issues: write` for task/comment/relation writes. Its `delete_task()` cleanup uses `deleteIssue`: personal repositories allow deletion only for the account owner, while organization repositories require an admin/owner account and issue deletion enabled for the organization. The token must include the repository and any required SSO authorization.
 
-### Provider source model
-| Shared entity | Jira source model | Yandex Tracker source model | GitHub source model |
+Common Jira variables:
+
+- `JIRA_BASE_URL`;
+- `JIRA_EMAIL` + `JIRA_API_TOKEN` for Cloud Basic auth;
+- `JIRA_TOKEN` for Server/Data Center Bearer auth;
+- `JIRA_DEPLOYMENT=auto|cloud|data_center`;
+- `JIRA_RELATES_LINK_TYPES`, `JIRA_BLOCKS_LINK_TYPES`, `JIRA_CONTAINS_LINK_TYPES`, `JIRA_CONTAINS_MODE`.
+
+Yandex uses `YANDEX_TOKEN`, `YANDEX_CLOUD_ORG_ID` or `YANDEX_ORG_ID`. GitHub uses `GITHUB_TOKEN` and `GITHUB_REPOSITORY`; optional overrides are `GITHUB_API_URL` and `GITHUB_API_VERSION`.
+
+## Entity mapping
+
+| Shared entity | Jira | Yandex Tracker | GitHub |
 | --- | --- | --- | --- |
-| `Workspace` | integration-level container for one Jira site / instance | organization context selected by `X-Org-ID` or `X-Cloud-Org-ID` | user account or organization that owns repositories |
-| `Project` | native Jira project | queue for operational task work; Yandex also has a separate native `project` entity above queues | repository; not a GitHub Projects board |
-| `Task` | native Jira issue / work item | native Yandex issue in a queue | native GitHub issue, excluding pull requests |
-| `Status` | native issue status | native issue status in queue workflow | issue state: `open` or `closed` |
-| `User` | native Jira user | native Tracker user | GitHub user identified by login |
-| `Relation` | native Jira issue link or hierarchy relation depending on config | native issue link with explicit relationship type and direction | related issue, issue dependency, or parent/sub-issue hierarchy |
+| `Workspace` | one Jira instance | organization context | user or organization |
+| `Project` | native project | queue | repository |
+| `Task` | issue / work item | issue in queue | issue, excluding pull requests |
+| `Status` | workflow status | queue workflow status | `open` / `closed` |
+| `User` | account ID | provider user ID / login | login |
+| `Relation` | issue link or hierarchy | native issue link | related issue, dependency, or sub-issue |
 
-### Canonical mapping decision in `trackerkit`
-- `Jira`: shared `Project` maps to Jira project, and shared `Task` maps to issue.
-- `Yandex Tracker`: shared `Project` maps to queue, and shared `Task` maps to issue inside that queue.
-- `Yandex Tracker`: native Yandex `project` is documented as a separate higher-level entity and is not part of the current shared contract.
-- `Yandex Tracker`: direct issue deletion is unsupported by the adapter; close/archive semantics remain provider-specific.
-- `GitHub`: shared `Project` maps to repository because an issue belongs to exactly one repository. GitHub Projects has many-to-many membership and is not equivalent.
-- `GitHub`: shared `Task` maps to issue. Task IDs are opaque versioned handles containing the global issue ID, repository ID, and issue number; display keys use `owner/repo#number`.
-- `GitHub`: issue deletion uses the GraphQL `deleteIssue` mutation. Repository create/update/delete stays unsupported.
-- `Jira`: shared `Relation` maps to issue links for `relates` and `blocks`, and to hierarchy for default `contains`.
-- `Yandex Tracker`: shared `Relation` maps to native issue links; provider-native link types cover both dependency-style and hierarchy-style relations.
-- `GitHub`: shared `Relation` maps to native related issues, dependencies, and sub-issues.
+Core relation values remain `relates`, `blocks`, and `contains`. Provider-specific variants stay outside the public enum.
 
-### Product-first core relation semantics
-For the product concept, the most important relation taxonomy is the one that supports canvas visualization and planning semantics.
-The core visual set is smaller than the full set of provider-native link types.
+## Development
 
-| Core relation | Meaning in the product | Default visual style | Jira source model | Yandex Tracker source model | GitHub source model |
-| --- | --- | --- | --- | --- | --- |
-| `relates` | weak semantic connection without strict dependency | dashed line | symmetric relates-style issue link when configured | native `relates` | native `relates_to` |
-| `blocks` | one task blocks or unlocks another | directed arrow | Blocks-style issue link direction | `depends on` / `is dependent by` | `blocked by` / `blocking` |
-| `contains` | one task structurally includes, decomposes, or parents another | solid line | work item hierarchy such as parent-child or subtask hierarchy | `is parent task for` / `is subtask for`, plus epic-style hierarchy when relevant | parent issue / sub-issues |
+Python 3.12+ and Poetry are required. The import root is `src`.
 
-### Non-core provider relations
-Provider-specific relation variants such as duplicates, clones, epics, or custom hierarchy
-levels are not part of the public `RelationType` enum. They can be handled later as
-provider metadata or normalized into one of the three core relation types when that
-preserves the product meaning.
-
-### Integration note
-- The product-facing taxonomy above is the active shared model for relation work in the library.
-- Jira allows custom issue link types, so label-based normalization stays explicit and source-aware.
-- `RelationMappingConfig` provides a default `Mode A` structural hierarchy for Jira `contains` and leaves room for `Mode B` custom link mapping.
-- GitHub needs no relation-label mapping because its native relation types have stable semantics.
-
-### Sources
-- Jira: [Projects / spaces overview](https://www.atlassian.com/software/jira/guides/projects/overview)
-- Jira: [Issue linking model](https://developer.atlassian.com/cloud/jira/platform/issue-linking-model/)
-- Yandex Tracker: [Queue introduction](https://yandex.ru/support/tracker/en/queue-intro)
-- Yandex Tracker: [Get project parameters](https://yandex.ru/support/tracker/en/api-ref/projects/get-project)
-- Yandex Tracker: [Linking issues](https://yandex.ru/support/tracker/en/api-ref/issues/link-issue)
-- GitHub: [Issues REST API](https://docs.github.com/en/rest/issues/issues)
-- GitHub: [Sub-issues REST API](https://docs.github.com/en/rest/issues/sub-issues)
-- GitHub: [Issue dependencies REST API](https://docs.github.com/en/rest/issues/issue-dependencies)
-- GitHub: [Repositories REST API](https://docs.github.com/en/rest/repos/repos)
-
-Examples use environment variables instead of hardcoded credentials.
-Host services should prefer explicit settings objects and pass `auth_data` / `relation_mapping`
-into `TrackerClient` during initialization:
-- `JIRA_BASE_URL`
-- `JIRA_TOKEN`
-- `JIRA_RELATES_LINK_TYPES` - optional Jira relation mapping, `Type` or `Type|outward|inward`
-- `JIRA_BLOCKS_LINK_TYPES` - optional Jira relation mapping, `Type` or `Type|outward|inward`
-- `JIRA_CONTAINS_LINK_TYPES` - optional Jira relation mapping for custom `contains`
-- `JIRA_CONTAINS_MODE` - optional Jira contains mode override
-- `YANDEX_TOKEN`
-- `YANDEX_CLOUD_ORG_ID` - use one of `YANDEX_CLOUD_ORG_ID` or `YANDEX_ORG_ID`
-- `YANDEX_ORG_ID` - use one of `YANDEX_CLOUD_ORG_ID` or `YANDEX_ORG_ID`
-- `GITHUB_TOKEN`
-- `GITHUB_REPOSITORY` - required by the live example, `owner/repository`
-- `GITHUB_API_URL` - optional, defaults to `https://api.github.com`
-- `GITHUB_API_VERSION` - optional, defaults to `2026-03-10`
-
-Local development files:
-- `.env.example` - fallback template for local example runs
-- `.env` - local override for real local credentials
-
-Examples load variables with this priority:
-1. process environment
-2. `.env`
-3. `.env.example`
-
-## Roadmap
-See `ROADMAP.md` for the feature plan (next: real-time sync; later: CPM / PERT data, scale and auth) and `TECH_ROADMAP.md` for engineering tasks.
+```bash
+poetry run pytest
+poetry run ruff check .
+poetry run ruff format --check .
+python -m pip wheel . --no-deps
+```

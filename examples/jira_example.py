@@ -6,12 +6,13 @@ from _base import wait_for_enter
 from _env import load_env
 
 from trackerkit import (
+    ConnectionOptions,
     CreateProjectInput,
     CreateRelationInput,
     CreateTaskInput,
     JiraAuthConfig,
+    JiraOptions,
     ProviderCapabilityError,
-    RelationMappingConfig,
     RelationType,
     TaskPriority,
     TaskQuery,
@@ -29,20 +30,26 @@ async def main() -> None:
 
     load_env()
 
-    # Auth config makes the expected parameters explicit for the example.
+    email = os.getenv("JIRA_EMAIL")
+    api_token = os.getenv("JIRA_API_TOKEN") or (os.getenv("JIRA_TOKEN") if email else None)
     auth_config = JiraAuthConfig(
         base_url=os.getenv("JIRA_BASE_URL"),
-        access_token=os.getenv("JIRA_TOKEN"),
+        email=email,
+        api_token=api_token,
+        access_token=None if api_token else os.getenv("JIRA_TOKEN"),
     )
-
     client = TrackerClient(
-        provider="jira",
-        auth_data=auth_config.model_dump(exclude_none=True),
-        # Examples can opt into env-based mapping. Production code should usually
-        # construct RelationMappingConfig explicitly from service settings.
-        relation_mapping=RelationMappingConfig.from_env(),
+        auth_config,
+        options=JiraOptions.from_env(),
+        connection=ConnectionOptions(timeout_seconds=20),
     )
+    try:
+        await _run(client)
+    finally:
+        await client.close()
 
+
+async def _run(client: TrackerClient) -> None:
     # 1. Check connection before any CRUD calls.
     await client.ensure_connection()
     print("jira: connected")
@@ -112,7 +119,7 @@ async def main() -> None:
             ),
             start=1,
         ):
-            task = await client.create_task(
+            result = await client.create_task(
                 CreateTaskInput(
                     title=title,
                     description=(
@@ -126,8 +133,11 @@ async def main() -> None:
                     due_date=datetime(2026, 11, 27, tzinfo=UTC) if index == 1 else None,
                 )
             )
+            task = result.task
             created_tasks.append(task)
             print(task)
+            if result.ignored_fields:
+                print(f"Fields not applied by Jira: {result.ignored_fields}")
 
         created_tasks[0] = await client.get_task(created_tasks[0].id)
         print("jira: root task fields")
@@ -145,7 +155,9 @@ async def main() -> None:
         }
         if created_tasks[0].reporter is not None:
             update["assignee_id"] = created_tasks[0].reporter.id
-        await client.update_task(created_tasks[0].id, UpdateTaskInput(**update))
+        result = await client.update_task(created_tasks[0].id, UpdateTaskInput(**update))
+        if result.ignored_fields:
+            print(f"Fields not applied by Jira: {result.ignored_fields}")
         created_tasks[0] = await client.get_task(created_tasks[0].id)
         print("jira: root task fields after update")
         print(created_tasks[0])
@@ -160,7 +172,6 @@ async def main() -> None:
             (child_task, RelationType.CONTAINS),
         )
 
-        jira_transport = client._client._transport
         for target_task, relation_type in relation_specs:
             relation = await client.create_relation(
                 CreateRelationInput(
@@ -174,18 +185,12 @@ async def main() -> None:
             print(relation)
             if relation.id is not None and relation.id.startswith("jira-contains:"):
                 print("jira: contains relation created through structural hierarchy")
-            else:
-                print("jira: raw create_issue_link response")
-                print(jira_transport.get_last_issue_link_debug())
 
-        print("jira: relations for root task")
-        print(await client.list_relations(root_task.id))
-        for target_task, relation_type in relation_specs:
-            print(
-                f"jira: relations for {relation_type.value} target "
-                f"{target_task.key or target_task.id}"
-            )
-            print(await client.list_relations(target_task.id))
+        print("jira: relations")
+        relation_batch = await client.list_relations_many(task.id for task in created_tasks)
+        print(relation_batch.relations)
+        if relation_batch.failures:
+            print(f"Relations that could not be read: {relation_batch.failures}")
 
         wait_for_enter("Three relations created. Check them in Jira before cleanup.")
     finally:
@@ -197,14 +202,16 @@ async def main() -> None:
             except TrackerClientError as error:
                 print(f"Could not delete relation {relation.id}: {error}")
 
-        wait_for_enter("Relations deleted where supported. Check Jira before task delete.")
+        if created_relations:
+            wait_for_enter("Relations deleted where supported. Check Jira before task delete.")
 
         for task in reversed(created_tasks):
             try:
                 await client.delete_task(task.id)
             except TrackerClientError as error:
                 print(f"Could not delete task {task.id}: {error}")
-        wait_for_enter("Tasks deleted. Check them in Jira after delete.")
+        if created_tasks:
+            wait_for_enter("Tasks deleted. Check them in Jira after delete.")
 
         if created_project:
             wait_for_enter("Check the project in Jira before project delete.")

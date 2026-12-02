@@ -1,32 +1,84 @@
-"""Tests for `TrackerClient` connection guard behavior.
-
-Covers:
-- TEST-5: `_build_connection_error` produces the right normalized error class.
-- PERF-1: lazy connection cache and `verify_each_call` semantics.
-- POL-2: validation of `connection_timeout`, `max_retries`, `connection_check_ttl`.
-"""
-
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import pytest
 
-from trackerkit.domain.enums import ConnectionErrorKind, Provider
+from trackerkit.contracts.auth import ProviderAuthConfig
+from trackerkit.contracts.config import ConnectionOptions, ExecutionOptions
+from trackerkit.domain.enums import Capability, ConnectionErrorKind, Provider
 from trackerkit.domain.errors import (
     AuthenticationError,
+    ClientClosedError,
     ConfigurationError,
     ProviderError,
 )
 from trackerkit.domain.models import ConnectionDiagnostic, Task
+from trackerkit.factory.client_factory import TaskTrackerClientFactory
 from trackerkit.tracker_client import TrackerClient
 
 
-def _build_dummy_client() -> TrackerClient:
-    return TrackerClient(
-        provider=Provider.GITHUB,
-        auth_data={"access_token": "secret"},
-    )
+class _StubAuth(ProviderAuthConfig):
+    provider: Any = "stub"
+
+
+class _StubInner:
+    def __init__(self, config: _StubAuth, **kwargs: Any) -> None:
+        self.provider = config.provider
+        self.diagnostics = [_make_diagnostic(is_connected=True)]
+        self.calls = 0
+        self.active_calls = 0
+        self.max_active_calls = 0
+        self.task_calls = 0
+        self.closed = False
+        self.diagnostic_started: asyncio.Event | None = None
+        self.diagnostic_release: asyncio.Event | None = None
+        self.task_started: asyncio.Event | None = None
+        self.task_release: asyncio.Event | None = None
+
+    @property
+    def capabilities(self) -> frozenset[Capability]:
+        return frozenset({Capability.GET_TASK})
+
+    async def get_connection_diagnostic(self) -> ConnectionDiagnostic:
+        self.calls += 1
+        self.active_calls += 1
+        self.max_active_calls = max(self.max_active_calls, self.active_calls)
+        if self.diagnostic_started is not None:
+            self.diagnostic_started.set()
+        if self.diagnostic_release is not None:
+            await self.diagnostic_release.wait()
+        else:
+            await asyncio.sleep(0)
+        self.active_calls -= 1
+        index = min(self.calls - 1, len(self.diagnostics) - 1)
+        return self.diagnostics[index]
+
+    async def get_task(self, task_id: str) -> Task:
+        self.task_calls += 1
+        if self.task_started is not None:
+            self.task_started.set()
+        if self.task_release is not None:
+            await self.task_release.wait()
+        return Task(id=task_id, title="t")
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+@pytest.fixture(autouse=True)
+def unregister_stub_provider():
+    yield
+    TaskTrackerClientFactory.unregister("stub")
+
+
+def _build_dummy_client(
+    *,
+    connection: ConnectionOptions | None = None,
+) -> TrackerClient:
+    TaskTrackerClientFactory.register("stub", _StubAuth, _StubInner)
+    return TrackerClient(_StubAuth(), connection=connection)
 
 
 def _make_diagnostic(
@@ -43,177 +95,179 @@ def _make_diagnostic(
     )
 
 
-class _StubInner:
-    def __init__(self, diagnostics: list[ConnectionDiagnostic]) -> None:
-        self.diagnostics = diagnostics
-        self.calls = 0
-        self.task_calls = 0
-
-    async def get_connection_diagnostic(self) -> ConnectionDiagnostic:
-        self.calls += 1
-        index = min(self.calls - 1, len(self.diagnostics) - 1)
-        return self.diagnostics[index]
-
-    async def get_task(self, task_id: str) -> Task:
-        self.task_calls += 1
-        return Task(id=task_id, title="t")
-
-    def __getattr__(self, item: str) -> Any:
-        async def _missing(*args: Any, **kwargs: Any) -> None:
-            raise AssertionError(f"unexpected call to {item}")
-
-        return _missing
+@pytest.mark.parametrize(
+    ("kind", "error_type"),
+    [
+        (ConnectionErrorKind.AUTHENTICATION, AuthenticationError),
+        (ConnectionErrorKind.CONFIGURATION, ConfigurationError),
+        (ConnectionErrorKind.PROVIDER, ProviderError),
+        (ConnectionErrorKind.CAPABILITY, ProviderError),
+        (None, ProviderError),
+    ],
+)
+def test_connection_error_mapping(kind, error_type) -> None:
+    client = _build_dummy_client()
+    error = client._connection.error_for(
+        _make_diagnostic(is_connected=False, error_kind=kind, message="bad")
+    )
+    assert isinstance(error, error_type)
+    assert "bad" in str(error)
 
 
-class TestBuildConnectionError:
-    def test_authentication_kind_yields_authentication_error(self) -> None:
-        client = _build_dummy_client()
-        err = client._build_connection_error(
-            _make_diagnostic(
-                is_connected=False,
-                error_kind=ConnectionErrorKind.AUTHENTICATION,
-                message="bad token",
-            )
-        )
-        assert isinstance(err, AuthenticationError)
-        assert "bad token" in str(err)
+@pytest.mark.asyncio
+async def test_cache_avoids_repeat_provider_calls() -> None:
+    client = _build_dummy_client()
+    stub = client._client
 
-    def test_configuration_kind_yields_configuration_error(self) -> None:
-        client = _build_dummy_client()
-        err = client._build_connection_error(
-            _make_diagnostic(
-                is_connected=False,
-                error_kind=ConnectionErrorKind.CONFIGURATION,
-            )
-        )
-        assert isinstance(err, ConfigurationError)
+    await client.get_task("T1")
+    await client.get_task("T2")
+    await client.get_task("T3")
 
-    def test_provider_kind_yields_provider_error(self) -> None:
-        client = _build_dummy_client()
-        err = client._build_connection_error(
-            _make_diagnostic(
-                is_connected=False,
-                error_kind=ConnectionErrorKind.PROVIDER,
-            )
-        )
-        assert isinstance(err, ProviderError)
-
-    def test_capability_kind_falls_back_to_provider_error(self) -> None:
-        client = _build_dummy_client()
-        err = client._build_connection_error(
-            _make_diagnostic(
-                is_connected=False,
-                error_kind=ConnectionErrorKind.CAPABILITY,
-            )
-        )
-        assert isinstance(err, ProviderError)
-
-    def test_unknown_kind_uses_default_message(self) -> None:
-        client = _build_dummy_client()
-        err = client._build_connection_error(_make_diagnostic(is_connected=False, error_kind=None))
-        assert isinstance(err, ProviderError)
-        assert "github" in str(err).lower()
+    assert stub.calls == 1
+    assert stub.task_calls == 3
 
 
-class TestConnectionTtlCache:
-    @pytest.mark.asyncio
-    async def test_cache_avoids_repeat_provider_calls(self) -> None:
-        client = _build_dummy_client()
-        stub = _StubInner([_make_diagnostic(is_connected=True)])
-        client._client = stub  # type: ignore[assignment]
+@pytest.mark.asyncio
+async def test_concurrent_calls_share_one_connection_check() -> None:
+    client = _build_dummy_client()
+    stub = client._client
 
+    await asyncio.gather(*(client.get_task(f"T{index}") for index in range(8)))
+
+    assert stub.calls == 1
+    assert stub.max_active_calls == 1
+    assert stub.task_calls == 8
+
+
+@pytest.mark.asyncio
+async def test_check_connection_populates_cache() -> None:
+    client = _build_dummy_client()
+    stub = client._client
+
+    assert await client.check_connection()
+    await client.get_task("T1")
+
+    assert stub.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_verify_each_call_disables_cache() -> None:
+    client = _build_dummy_client(connection=ConnectionOptions(verify_each_call=True))
+    stub = client._client
+
+    await client.get_task("T1")
+    await client.get_task("T2")
+
+    assert stub.calls == 2
+
+
+@pytest.mark.asyncio
+async def test_zero_ttl_disables_cache() -> None:
+    client = _build_dummy_client(connection=ConnectionOptions(check_ttl_seconds=0))
+    stub = client._client
+
+    await client.get_task("T1")
+    await client.get_task("T2")
+
+    assert stub.calls == 2
+
+
+@pytest.mark.asyncio
+async def test_invalidate_cache_forces_reverify() -> None:
+    client = _build_dummy_client()
+    stub = client._client
+
+    await client.get_task("T1")
+    client.invalidate_connection_cache()
+    await client.get_task("T2")
+
+    assert stub.calls == 2
+
+
+@pytest.mark.asyncio
+async def test_invalidation_during_check_prevents_stale_cache_write() -> None:
+    client = _build_dummy_client()
+    stub = client._client
+    stub.diagnostic_started = asyncio.Event()
+    stub.diagnostic_release = asyncio.Event()
+
+    first = asyncio.create_task(client.get_task("T1"))
+    await stub.diagnostic_started.wait()
+    client.invalidate_connection_cache()
+    stub.diagnostic_release.set()
+    await first
+    await client.get_task("T2")
+
+    assert stub.calls == 2
+
+
+@pytest.mark.asyncio
+async def test_failed_check_does_not_populate_cache() -> None:
+    client = _build_dummy_client()
+    stub = client._client
+    stub.diagnostics = [
+        _make_diagnostic(
+            is_connected=False,
+            error_kind=ConnectionErrorKind.AUTHENTICATION,
+            message="bad",
+        ),
+        _make_diagnostic(is_connected=True),
+    ]
+
+    with pytest.raises(AuthenticationError):
         await client.get_task("T1")
-        await client.get_task("T2")
-        await client.get_task("T3")
+    await client.get_task("T2")
 
-        assert stub.calls == 1
-        assert stub.task_calls == 3
+    assert stub.calls == 2
 
-    @pytest.mark.asyncio
-    async def test_verify_each_call_disables_cache(self) -> None:
-        client = TrackerClient(
-            provider=Provider.GITHUB,
-            auth_data={"access_token": "secret"},
-            verify_each_call=True,
-        )
-        stub = _StubInner([_make_diagnostic(is_connected=True)])
-        client._client = stub  # type: ignore[assignment]
 
-        await client.get_task("T1")
-        await client.get_task("T2")
+@pytest.mark.asyncio
+async def test_close_waits_for_active_operation_and_rejects_new_calls() -> None:
+    client = _build_dummy_client()
+    stub = client._client
+    await client.check_connection()
+    stub.task_started = asyncio.Event()
+    stub.task_release = asyncio.Event()
 
-        assert stub.calls == 2
+    operation = asyncio.create_task(client.get_task("T1"))
+    await stub.task_started.wait()
+    closing = asyncio.create_task(client.close())
+    await asyncio.sleep(0)
+    assert not closing.done()
 
-    @pytest.mark.asyncio
-    async def test_zero_ttl_disables_cache(self) -> None:
-        client = TrackerClient(
-            provider=Provider.GITHUB,
-            auth_data={"access_token": "secret"},
-            connection_check_ttl=0.0,
-        )
-        stub = _StubInner([_make_diagnostic(is_connected=True)])
-        client._client = stub  # type: ignore[assignment]
+    stub.task_release.set()
+    await operation
+    await closing
+    assert stub.closed
 
-        await client.get_task("T1")
+    with pytest.raises(ClientClosedError):
         await client.get_task("T2")
 
-        assert stub.calls == 2
 
-    @pytest.mark.asyncio
-    async def test_invalidate_cache_forces_reverify(self) -> None:
-        client = _build_dummy_client()
-        stub = _StubInner([_make_diagnostic(is_connected=True)])
-        client._client = stub  # type: ignore[assignment]
+@pytest.mark.asyncio
+async def test_custom_provider_round_trip_and_capabilities() -> None:
+    client = _build_dummy_client()
 
-        await client.get_task("T1")
-        client.invalidate_connection_cache()
-        await client.get_task("T2")
-
-        assert stub.calls == 2
-
-    @pytest.mark.asyncio
-    async def test_failed_check_does_not_populate_cache(self) -> None:
-        client = _build_dummy_client()
-        stub = _StubInner(
-            [
-                _make_diagnostic(
-                    is_connected=False,
-                    error_kind=ConnectionErrorKind.AUTHENTICATION,
-                    message="bad",
-                ),
-                _make_diagnostic(is_connected=True),
-            ]
-        )
-        client._client = stub  # type: ignore[assignment]
-
-        with pytest.raises(AuthenticationError):
-            await client.get_task("T1")
-        await client.get_task("T2")
-
-        assert stub.calls == 2
+    assert client.provider == "stub"
+    assert client.supports(Capability.GET_TASK)
+    assert not client.supports(Capability.LIST_USERS)
 
 
-class TestInitValidation:
-    def test_negative_timeout_raises_configuration_error(self) -> None:
+@pytest.mark.parametrize(
+    "options",
+    [
+        ConnectionOptions,
+        ExecutionOptions,
+    ],
+)
+def test_options_reject_invalid_values(options) -> None:
+    if options is ConnectionOptions:
         with pytest.raises(ConfigurationError):
-            TrackerClient(
-                provider=Provider.GITHUB,
-                auth_data={"access_token": "secret"},
-                connection_timeout=0,
-            )
-
-    def test_negative_retries_raises_configuration_error(self) -> None:
+            options(timeout_seconds=0)
         with pytest.raises(ConfigurationError):
-            TrackerClient(
-                provider=Provider.GITHUB,
-                auth_data={"access_token": "secret"},
-                max_retries=-1,
-            )
-
-    def test_negative_ttl_raises_configuration_error(self) -> None:
+            options(check_ttl_seconds=-1)
+    else:
         with pytest.raises(ConfigurationError):
-            TrackerClient(
-                provider=Provider.GITHUB,
-                auth_data={"access_token": "secret"},
-                connection_check_ttl=-1,
-            )
+            options(max_retries=-1)
+        with pytest.raises(ConfigurationError):
+            options(max_concurrency=0)

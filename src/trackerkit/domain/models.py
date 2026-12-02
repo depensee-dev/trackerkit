@@ -26,7 +26,7 @@ class Workspace(BaseModel):
 
 
 class ConnectionDiagnostic(BaseModel):
-    provider: Provider
+    provider: Provider | str
     is_connected: bool
     # Pydantic accepts both the enum and its string value (it's a `str` enum),
     # so existing callers passing literals like ``"authentication"`` keep working.
@@ -89,9 +89,7 @@ class TaskQuery(BaseModel):
     assignee_id: str | None = None
     status_id: str | None = None
     updated_since: datetime | None = None
-    # Soft cap on the number of items the adapter materializes from a paginated
-    # provider response. Currently honored by GitHub (`list_tasks`); Jira/Yandex
-    # ignore it because they already use bounded server-side queries.
+    # Soft cap on the number of items materialized by ``list_tasks``.
     limit: int | None = None
 
 

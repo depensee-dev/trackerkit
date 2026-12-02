@@ -4,7 +4,9 @@ from typing import Any
 
 import httpx
 
+from trackerkit._execution import OperationGate
 from trackerkit.contracts.auth import GitHubAuthConfig
+from trackerkit.contracts.config import ConnectionOptions, ExecutionOptions
 from trackerkit.domain.enums import Provider
 from trackerkit.domain.errors import ProviderError, get_error_kind
 from trackerkit.domain.models import ConnectionDiagnostic
@@ -16,16 +18,24 @@ from trackerkit.providers.github.errors import (
 
 
 class GitHubTransport:
-    def __init__(self, config: GitHubAuthConfig) -> None:
+    def __init__(
+        self,
+        config: GitHubAuthConfig,
+        connection: ConnectionOptions | None = None,
+        execution: ExecutionOptions | None = None,
+    ) -> None:
         self._config = config
+        self._connection = connection or ConnectionOptions()
+        self._execution = execution or ExecutionOptions()
         self._client: httpx.AsyncClient | None = None
-        self._semaphore = asyncio.Semaphore(config.max_concurrency)
+        self._semaphore = asyncio.Semaphore(self._execution.max_concurrency or 10)
+        self._gate = OperationGate()
 
     def _get_client(self) -> httpx.AsyncClient:
         if self._client is None:
             self._client = httpx.AsyncClient(
                 base_url=self._config.base_url.rstrip("/"),
-                timeout=self._config.timeout_seconds,
+                timeout=self._connection.timeout_seconds,
                 headers={
                     "Accept": "application/vnd.github+json",
                     "Authorization": f"Bearer {self._config.access_token}",
@@ -36,9 +46,13 @@ class GitHubTransport:
         return self._client
 
     async def close(self) -> None:
-        if self._client is not None:
-            await self._client.aclose()
-            self._client = None
+        await self._gate.close(self._close_client)
+
+    async def _close_client(self) -> None:
+        client = self._client
+        self._client = None
+        if client is not None:
+            await client.aclose()
 
     async def _request(
         self,
@@ -48,7 +62,28 @@ class GitHubTransport:
         params: dict[str, Any] | None = None,
         json_body: dict[str, Any] | None = None,
     ) -> httpx.Response:
-        async with self._semaphore:
+        async with self._gate.operation():
+            async with self._semaphore:
+                response = await self._request_with_retries(method, path, params, json_body)
+            if response.status_code >= 400:
+                raise_github_error(response, method, path)
+            if response.content:
+                try:
+                    response.json()
+                except ValueError as error:
+                    raise ProviderError(
+                        f"GitHub API {method} {path} returned invalid JSON."
+                    ) from error
+            return response
+
+    async def _request_with_retries(
+        self,
+        method: str,
+        path: str,
+        params: dict[str, Any] | None,
+        json_body: dict[str, Any] | None,
+    ) -> httpx.Response:
+        for attempt in range(self._execution.max_retries + 1):
             try:
                 response = await self._get_client().request(
                     method,
@@ -57,13 +92,35 @@ class GitHubTransport:
                     json=json_body,
                 )
             except httpx.HTTPError as error:
+                if self._can_retry(method, attempt):
+                    await self._sleep_before_retry(None, attempt)
+                    continue
                 detail = str(error) or type(error).__name__
                 raise ProviderError(
                     f"GitHub API {method} {path} failed: {type(error).__name__}: {detail}"
                 ) from error
-        if response.status_code >= 400:
-            raise_github_error(response, method, path)
-        return response
+            if response.status_code < 400 or not self._can_retry(method, attempt, response):
+                return response
+            await self._sleep_before_retry(response, attempt)
+        raise AssertionError("unreachable")
+
+    def _can_retry(
+        self,
+        method: str,
+        attempt: int,
+        response: httpx.Response | None = None,
+    ) -> bool:
+        if method != "GET" or attempt >= self._execution.max_retries:
+            return False
+        return response is None or response.status_code in {429, 502, 503, 504}
+
+    async def _sleep_before_retry(self, response: httpx.Response | None, attempt: int) -> None:
+        retry_after = response.headers.get("retry-after") if response is not None else None
+        try:
+            delay = float(retry_after) if retry_after is not None else 0.1 * 2**attempt
+        except ValueError:
+            delay = 0.1 * 2**attempt
+        await asyncio.sleep(min(delay, 30.0))
 
     async def _paginated(
         self,

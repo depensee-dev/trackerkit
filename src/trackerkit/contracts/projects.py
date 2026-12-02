@@ -40,4 +40,3 @@ class ProjectWriteCapability(ABC):
     @abstractmethod
     async def delete_project(self, project_id: str) -> None:
         raise NotImplementedError
-

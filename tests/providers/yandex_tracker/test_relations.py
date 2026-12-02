@@ -6,7 +6,7 @@ import pytest
 
 from trackerkit.domain.enums import RelationType
 from trackerkit.domain.models import CreateRelationInput
-from trackerkit.domain.relation_mapping import YandexTrackerRelationMappingConfig
+from trackerkit.providers.yandex_tracker.config import YandexTrackerRelationMappingConfig
 from trackerkit.providers.yandex_tracker.relations import YandexTrackerRelationPolicy
 
 

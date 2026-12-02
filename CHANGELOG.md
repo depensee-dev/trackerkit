@@ -11,6 +11,46 @@ mentioned in `0.3.0` was removed in `0.4.0`.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-02
+
+### Breaking
+- `TrackerClient` now accepts a typed `ProviderAuthConfig` plus separate provider, connection, and execution options. The old `provider`, `auth_data`, `connection_timeout`, `max_retries`, and `relation_mapping` constructor arguments were removed.
+- `count_tasks()` returns `TaskCount(value, is_exact)` instead of `int`. Jira Cloud counts are explicitly approximate.
+- `create_task()` and `update_task()` return `TaskWriteResult(task, ignored_fields)` so unapplied requested fields are visible.
+- Jira Cloud API tokens use `email + api_token` with Basic auth. Bearer PATs use `access_token` without `email`.
+- Provider relation mappings moved out of the shared domain into `JiraOptions` and `YandexTrackerOptions`; the combined `RelationMappingConfig` was removed.
+- GitHub concurrency moved from `GitHubAuthConfig` to `ExecutionOptions.max_concurrency`.
+
+### Added
+- Single-flight connection checks, generation-safe invalidation, and cache population by successful explicit diagnostics.
+- Coordinated, idempotent shutdown for every provider. New work is rejected during shutdown and active operations finish before resources close.
+- Serialized Jira/Yandex SDK execution, including client construction and pagination; cancellation no longer lets shutdown race a live worker thread.
+- Jira Cloud and Data Center search strategies, enhanced Cloud search, approximate Cloud counts, and an explicit deployment selector.
+- `list_relations_many()` with bounded reads, semantic-edge deduplication, and per-task normalized failures through `RelationBatch`.
+- Runtime operation discovery with `Capability` and `client.supports(...)`.
+- `ConflictError`, `RateLimitError`, and `ClientClosedError`, plus normalization of expected Jira/Yandex transport failures.
+- `TaskQuery.limit` support for Jira and Yandex.
+- Cross-provider contract tests and focused concurrency, lifecycle, Jira search/auth, batch, and relation replacement tests.
+- [Migration guide](docs/migration-0.5.md).
+
+### Changed
+- Relation replacement creates the new relation before deleting the old one, treats an unchanged provider ID as a no-op, and attempts compensation when old deletion fails. It is explicitly not a distributed transaction.
+- Jira project updates use trackerkit's own authenticated HTTP client instead of private `JIRA._get_url` and `JIRA._session` APIs.
+- Jira relation debug output uses a named logger instead of shared mutable `_last_issue_link_debug`; examples no longer access private facade internals.
+- Retry defaults are zero for every provider. GitHub retries only eligible GET requests; Jira/Yandex use their SDK policies when enabled.
+- Yandex stale updates surfaced through SDK `If-Match` failures are normalized to `ConflictError`.
+- `requests` is declared as a direct dependency because Jira transport exceptions are normalized explicitly.
+
+### Fixed
+- Documented the separate GitHub permission boundary for permanent issue deletion: personal-account owner, or organization admin/owner with organization deletion enabled.
+- Clarified that a non-positive `TaskQuery.limit` skips the task-list request but does not suppress the facade's configured connection diagnostic.
+- Examples no longer show cleanup confirmation pauses when no relations or tasks were created.
+- Added facade-level regression coverage for legacy Jira/Yandex task payloads, project scoping, count precision, and relation direction.
+
+### Compatibility notes
+- Canonical task/relation IDs, relation direction, core enum values, and the read shapes of `Task`, `Project`, and `Relation` are unchanged.
+- `TrackerKitError` remains an alias of `TrackerClientError`.
+
 ## [0.4.2] - 2026-11-18
 
 ### Added

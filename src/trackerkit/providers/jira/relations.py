@@ -2,7 +2,7 @@ from typing import Any
 
 from trackerkit.domain.enums import RelationType
 from trackerkit.domain.models import CreateRelationInput, Relation
-from trackerkit.domain.relation_mapping import (
+from trackerkit.providers.jira.config import (
     JiraContainsMode,
     JiraLinkTypeMapping,
     JiraRelationMappingConfig,
@@ -110,7 +110,11 @@ class JiraRelationPolicy:
         if relation_type is RelationType.CONTAINS:
             if not self.uses_custom_contains_links():
                 return None
-            return self._config.contains_link_mappings[0] if self._config.contains_link_mappings else None
+            return (
+                self._config.contains_link_mappings[0]
+                if self._config.contains_link_mappings
+                else None
+            )
 
         for mapping in self._config.link_mappings:
             if mapping.relation_type is relation_type:

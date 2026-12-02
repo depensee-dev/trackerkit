@@ -2,8 +2,13 @@ from datetime import datetime
 from typing import Any
 
 from trackerkit.contracts.auth import YandexTrackerAuthConfig
-from trackerkit.domain.enums import TaskPriority, TaskState, TaskWorkType
-from trackerkit.domain.errors import ProviderCapabilityError, ProviderError
+from trackerkit.contracts.config import ConnectionOptions, ExecutionOptions, ProviderOptions
+from trackerkit.domain.enums import Capability, Provider, TaskPriority, TaskState, TaskWorkType
+from trackerkit.domain.errors import (
+    ConfigurationError,
+    ProviderCapabilityError,
+    ProviderError,
+)
 from trackerkit.domain.models import (
     Comment,
     ConnectionDiagnostic,
@@ -20,8 +25,10 @@ from trackerkit.domain.models import (
     UpdateTaskInput,
     Workspace,
 )
-from trackerkit.domain.relation_mapping import RelationMappingConfig
+from trackerkit.domain.results import TaskCount, TaskWriteResult
+from trackerkit.domain.task_write import build_task_write_result
 from trackerkit.providers.base import BaseTaskTrackerAdapter
+from trackerkit.providers.yandex_tracker.config import YandexTrackerOptions
 from trackerkit.providers.yandex_tracker.mappers import YandexTrackerMapper
 from trackerkit.providers.yandex_tracker.metadata import (
     priority_key,
@@ -36,21 +43,53 @@ from trackerkit.providers.yandex_tracker.transport import YandexTrackerTransport
 
 
 class YandexTrackerClient(BaseTaskTrackerAdapter):
+    provider = Provider.YANDEX_TRACKER
     provider_name = "Yandex Tracker"
+    supported_capabilities = frozenset(
+        {
+            Capability.LIST_WORKSPACES,
+            Capability.GET_PROJECT,
+            Capability.LIST_PROJECTS,
+            Capability.CREATE_PROJECT,
+            Capability.UPDATE_PROJECT,
+            Capability.DELETE_PROJECT,
+            Capability.GET_TASK,
+            Capability.LIST_TASKS,
+            Capability.COUNT_TASKS,
+            Capability.CREATE_TASK,
+            Capability.UPDATE_TASK,
+            Capability.LIST_COMMENTS,
+            Capability.CREATE_COMMENT,
+            Capability.LIST_RELATIONS,
+            Capability.LIST_RELATIONS_MANY,
+            Capability.CREATE_RELATION,
+            Capability.UPDATE_RELATION,
+            Capability.DELETE_RELATION,
+        }
+    )
 
     def __init__(
         self,
         config: YandexTrackerAuthConfig,
-        relation_mapping: RelationMappingConfig | None = None,
+        *,
+        options: ProviderOptions | None = None,
+        connection: ConnectionOptions | None = None,
+        execution: ExecutionOptions | None = None,
     ) -> None:
+        if options is not None and not isinstance(options, YandexTrackerOptions):
+            raise ConfigurationError("YandexTrackerClient requires YandexTrackerOptions.")
+        super().__init__(max_concurrency=1)
+        effective_options = options or YandexTrackerOptions()
         workspace_id = str(config.cloud_org_id or config.org_id or "yandex-tracker")
-        self._transport = YandexTrackerTransport(config)
+        self._transport = YandexTrackerTransport(config, connection, execution)
         self._mapper = YandexTrackerMapper(workspace_id)
         self._queries = YandexTrackerQueryPolicy()
-        effective_mapping = relation_mapping or RelationMappingConfig()
-        self._relations = YandexTrackerRelationPolicy(effective_mapping.yandex_tracker)
+        self._relations = YandexTrackerRelationPolicy(effective_options.relation_mapping)
         self._priority_keys: set[str] | None = None
         self._issue_type_keys: dict[str, set[str]] = {}
+
+    async def close(self) -> None:
+        await self._transport.close()
 
     async def check_connection(self) -> bool:
         return await self._transport.check_connection()
@@ -67,22 +106,24 @@ class YandexTrackerClient(BaseTaskTrackerAdapter):
         # Queue scoping is encoded in the query string (``Queue: KEY``) because
         # the SDK's top-level ``queue`` kwarg is ignored by the search endpoint.
         #
-        # The Yandex SDK returns a ``PaginatedList`` that transparently follows
-        # ``next`` links while it is iterated, so a single materialized fetch
-        # already yields every matching issue across all pages. The transport
-        # consumes that iterator inside a worker thread (see ``find_issues``),
-        # which is why we must not page manually or call ``len()`` here.
-        issues = await self._transport.find_issues(params["query"], 100)
+        # The Yandex SDK returns a lazy ``PaginatedList``. The transport consumes
+        # it inside a worker thread, following every page unless ``query.limit``
+        # stops the iterator earlier.
+        issues = await self._transport.find_issues(
+            params["query"],
+            100,
+            limit=query.limit if query else None,
+        )
         tasks = [self._mapper.to_task(issue) for issue in issues]
         return self._queries.filter_tasks(tasks, query)
 
-    async def count_tasks(self, query: TaskQuery | None = None) -> int:
+    async def count_tasks(self, query: TaskQuery | None = None) -> TaskCount:
         params = self._queries.build_issue_search_params(query)
         # See ``list_tasks``: the queue is part of ``params["query"]``; the
         # ``/issues/_count`` endpoint likewise ignores a top-level ``queue``.
-        return await self._transport.count_issues(params["query"])
+        return TaskCount(value=await self._transport.count_issues(params["query"]))
 
-    async def create_task(self, payload: CreateTaskInput) -> Task:
+    async def create_task(self, payload: CreateTaskInput) -> TaskWriteResult:
         if payload.project_id is None:
             raise ProviderCapabilityError(
                 "Yandex Tracker task creation requires project_id mapped to queue key."
@@ -110,9 +151,9 @@ class YandexTrackerClient(BaseTaskTrackerAdapter):
         issue = await self._transport.create_issue(data)
         if payload.state is not None and await self._move_to_state(issue, payload.state):
             issue = await self._transport.get_issue(str(issue.id))
-        return self._mapper.to_task(issue)
+        return build_task_write_result(self._mapper.to_task(issue), payload)
 
-    async def update_task(self, task_id: str, payload: UpdateTaskInput) -> Task:
+    async def update_task(self, task_id: str, payload: UpdateTaskInput) -> TaskWriteResult:
         issue = await self._transport.get_issue(task_id)
         project_id = str(getattr(getattr(issue, "queue", None), "key", "") or "")
         data: dict[str, Any] = {}
@@ -141,7 +182,7 @@ class YandexTrackerClient(BaseTaskTrackerAdapter):
         moved = payload.state is not None and await self._move_to_state(issue, payload.state)
         if data or moved:
             issue = await self._transport.get_issue(task_id)
-        return self._mapper.to_task(issue)
+        return build_task_write_result(self._mapper.to_task(issue), payload)
 
     async def delete_task(self, task_id: str) -> None:
         raise ProviderCapabilityError(
@@ -362,14 +403,7 @@ class YandexTrackerClient(BaseTaskTrackerAdapter):
         relation_id: str,
         payload: UpdateRelationInput,
     ) -> Relation:
-        await self.delete_relation(relation_id)
-        return await self.create_relation(
-            CreateRelationInput(
-                source_task_id=payload.source_task_id,
-                target_task_id=payload.target_task_id,
-                relation_type=payload.relation_type,
-            )
-        )
+        return await self._replace_relation(relation_id, payload)
 
     async def delete_relation(self, relation_id: str) -> None:
         parsed_relation_id = self._relations.split_relation_id(relation_id)

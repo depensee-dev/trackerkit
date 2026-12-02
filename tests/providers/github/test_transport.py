@@ -2,7 +2,9 @@ import httpx
 import pytest
 
 from trackerkit.contracts.auth import GitHubAuthConfig
+from trackerkit.contracts.config import ExecutionOptions
 from trackerkit.domain.enums import ConnectionErrorKind, Provider
+from trackerkit.domain.errors import ClientClosedError
 from trackerkit.providers.github.transport import GitHubTransport
 
 
@@ -215,4 +217,75 @@ async def test_network_error_preserves_exception_type() -> None:
     assert diagnostic.is_connected is False
     assert diagnostic.message is not None
     assert "ReadTimeout" in diagnostic.message
+    await transport.close()
+
+
+@pytest.mark.asyncio
+async def test_close_waits_for_active_request_and_rejects_new_requests() -> None:
+    import asyncio
+
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        started.set()
+        await release.wait()
+        return httpx.Response(200, json={"login": "octocat"})
+
+    transport = _transport(handler)
+    operation = asyncio.create_task(transport.get_current_user())
+    await started.wait()
+    closing = asyncio.create_task(transport.close())
+    await asyncio.sleep(0)
+    assert not closing.done()
+
+    release.set()
+    await operation
+    await closing
+
+    with pytest.raises(ClientClosedError):
+        await transport.get_current_user()
+
+
+@pytest.mark.asyncio
+async def test_get_retries_transient_rate_limit() -> None:
+    from unittest.mock import AsyncMock, patch
+
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return httpx.Response(429, json={"message": "slow down"})
+        return httpx.Response(200, json={"login": "octocat"})
+
+    transport = GitHubTransport(
+        GitHubAuthConfig(access_token="secret"),
+        execution=ExecutionOptions(max_retries=1),
+    )
+    transport._client = httpx.AsyncClient(
+        base_url="https://api.github.com",
+        transport=httpx.MockTransport(handler),
+    )
+    with patch(
+        "trackerkit.providers.github.transport.asyncio.sleep",
+        new=AsyncMock(),
+    ) as sleep:
+        user = await transport.get_current_user()
+
+    assert user == {"login": "octocat"}
+    assert calls == 2
+    sleep.assert_awaited_once()
+    await transport.close()
+
+
+@pytest.mark.asyncio
+async def test_successful_response_with_invalid_json_is_provider_error() -> None:
+    from trackerkit.domain.errors import ProviderError
+
+    transport = _transport(lambda request: httpx.Response(200, text="not-json"))
+
+    with pytest.raises(ProviderError, match="invalid JSON"):
+        await transport.get_current_user()
     await transport.close()

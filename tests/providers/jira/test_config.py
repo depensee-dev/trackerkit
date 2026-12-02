@@ -1,13 +1,15 @@
-"""Unit tests for `JiraRelationMappingConfig.from_env` and `RelationMappingConfig.from_env`."""
+"""Unit tests for Jira provider options and relation mapping."""
 
 import pytest
 
+from trackerkit.contracts.auth import JiraAuthConfig
 from trackerkit.domain.enums import RelationType
 from trackerkit.domain.errors import ConfigurationError
-from trackerkit.domain.relation_mapping import (
+from trackerkit.providers.jira.config import (
     JiraContainsMode,
+    JiraDeployment,
+    JiraOptions,
     JiraRelationMappingConfig,
-    RelationMappingConfig,
 )
 
 
@@ -39,9 +41,7 @@ def test_from_env_supports_multiple_link_entries_per_relation() -> None:
 
 def test_from_env_rejects_malformed_link_entry() -> None:
     with pytest.raises(ConfigurationError):
-        JiraRelationMappingConfig.from_env(
-            environ={"JIRA_BLOCKS_LINK_TYPES": "Blocks|onlyOne"}
-        )
+        JiraRelationMappingConfig.from_env(environ={"JIRA_BLOCKS_LINK_TYPES": "Blocks|onlyOne"})
 
 
 def test_from_env_implies_custom_mode_when_contains_mappings_set() -> None:
@@ -66,10 +66,37 @@ def test_from_env_rejects_unknown_contains_mode() -> None:
         JiraRelationMappingConfig.from_env(environ={"JIRA_CONTAINS_MODE": "bogus"})
 
 
-def test_relation_mapping_config_from_env_passes_through_jira_config() -> None:
-    cfg = RelationMappingConfig.from_env(
-        environ={"JIRA_BLOCKS_LINK_TYPES": "Blocks|blocks|is blocked by"}
+def test_jira_options_from_env_include_deployment_and_relation_mapping() -> None:
+    options = JiraOptions.from_env(
+        environ={
+            "JIRA_DEPLOYMENT": "cloud",
+            "JIRA_BLOCKS_LINK_TYPES": "Blocks|blocks|is blocked by",
+        }
     )
-    blocks = [m for m in cfg.jira.link_mappings if m.relation_type is RelationType.BLOCKS]
+    blocks = [
+        mapping
+        for mapping in options.relation_mapping.link_mappings
+        if mapping.relation_type is RelationType.BLOCKS
+    ]
+    assert options.deployment is JiraDeployment.CLOUD
     assert len(blocks) == 1
     assert blocks[0].type_name == "Blocks"
+
+
+def test_jira_options_reject_unknown_deployment() -> None:
+    with pytest.raises(ConfigurationError):
+        JiraOptions.from_env(environ={"JIRA_DEPLOYMENT": "unknown"})
+
+
+def test_api_token_requires_email() -> None:
+    with pytest.raises(ConfigurationError, match="require email"):
+        JiraAuthConfig(base_url="https://jira.example.com", api_token="token")
+
+
+def test_bearer_token_does_not_accept_unused_email() -> None:
+    with pytest.raises(ConfigurationError, match="only together with api_token"):
+        JiraAuthConfig(
+            base_url="https://jira.example.com",
+            access_token="token",
+            email="user@example.com",
+        )

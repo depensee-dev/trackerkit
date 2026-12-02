@@ -16,9 +16,9 @@ class _FakeProviderAuthConfig(ProviderAuthConfig):
 
 
 class _FakeClient:
-    def __init__(self, config: _FakeProviderAuthConfig, relation_mapping: Any = None) -> None:
+    def __init__(self, config: _FakeProviderAuthConfig, **kwargs: Any) -> None:
         self.config = config
-        self.relation_mapping = relation_mapping
+        self.kwargs = kwargs
 
 
 def test_built_in_providers_are_pre_registered() -> None:

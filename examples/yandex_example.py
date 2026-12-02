@@ -38,11 +38,14 @@ async def main() -> None:
         org_id=None if cloud_org_id else org_id,
     )
 
-    client = TrackerClient(
-        provider="yandex_tracker",
-        auth_data=auth_config.model_dump(exclude_none=True),
-    )
+    client = TrackerClient(auth_config)
+    try:
+        await _run(client)
+    finally:
+        await client.close()
 
+
+async def _run(client: TrackerClient) -> None:
     # 1. Check connection before any CRUD calls.
     await client.ensure_connection()
     print("yandex_tracker: connected")
@@ -105,7 +108,7 @@ async def main() -> None:
             ),
             start=1,
         ):
-            task = await client.create_task(
+            result = await client.create_task(
                 CreateTaskInput(
                     title=title,
                     description=(
@@ -119,8 +122,11 @@ async def main() -> None:
                     due_date=datetime(2026, 11, 27, tzinfo=UTC) if index == 1 else None,
                 )
             )
+            task = result.task
             created_tasks.append(task)
             print(task)
+            if result.ignored_fields:
+                print(f"Fields not applied by Yandex Tracker: {result.ignored_fields}")
 
         created_tasks[0] = await client.get_task(created_tasks[0].id)
         print("yandex_tracker: root task fields")
@@ -138,7 +144,9 @@ async def main() -> None:
         }
         if created_tasks[0].reporter is not None:
             update["assignee_id"] = created_tasks[0].reporter.id
-        await client.update_task(created_tasks[0].id, UpdateTaskInput(**update))
+        result = await client.update_task(created_tasks[0].id, UpdateTaskInput(**update))
+        if result.ignored_fields:
+            print(f"Fields not applied by Yandex Tracker: {result.ignored_fields}")
         created_tasks[0] = await client.get_task(created_tasks[0].id)
         print("yandex_tracker: root task fields after update")
         print(created_tasks[0])
@@ -165,14 +173,11 @@ async def main() -> None:
             print(f"yandex_tracker: created {relation_type.value} relation")
             print(relation)
 
-        print("yandex_tracker: relations for root task")
-        print(await client.list_relations(root_task.id))
-        for target_task, relation_type in relation_specs:
-            print(
-                f"yandex_tracker: relations for {relation_type.value} target "
-                f"{target_task.key or target_task.id}"
-            )
-            print(await client.list_relations(target_task.id))
+        print("yandex_tracker: relations")
+        relation_batch = await client.list_relations_many(task.id for task in created_tasks)
+        print(relation_batch.relations)
+        if relation_batch.failures:
+            print(f"Relations that could not be read: {relation_batch.failures}")
 
         wait_for_enter("Three relations created. Check them in Yandex Tracker before cleanup.")
     finally:
@@ -186,9 +191,10 @@ async def main() -> None:
                     await client.delete_relation(relation.id)
                 except TrackerClientError as error:
                     print(f"Could not delete relation {relation.id}: {error}")
-            wait_for_enter(
-                "Relations removed. Tasks still exist in the temporary queue. Check them before project delete."
-            )
+            if created_relations:
+                wait_for_enter(
+                    "Relations removed. Tasks still exist in the temporary queue. Check them before project delete."
+                )
             await client.delete_project(project.id)
             wait_for_enter("Temporary project deleted. Check it in Yandex Tracker after delete.")
     print("yandex_tracker: done")

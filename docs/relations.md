@@ -1,72 +1,73 @@
 # Relations
 
-## Signature
+## Methods
+
 ```python
 await client.list_relations(task_id: str) -> list[Relation]
+await client.list_relations_many(task_ids: Iterable[str]) -> RelationBatch
 await client.create_relation(payload: CreateRelationInput) -> Relation
 await client.update_relation(relation_id: str, payload: UpdateRelationInput) -> Relation
 await client.delete_relation(relation_id: str) -> None
 ```
 
-## Core Relation Types
-The product-facing relation model is intentionally smaller than provider-native link systems.
+## Core relation types
 
-- `relates` - weak semantic connection without strict dependency
-- `blocks` - directed blocking dependency where `source_task_id` blocks `target_task_id`
-- `contains` - structural parent-child relation where `source_task_id` contains `target_task_id`
+- `relates`: weak semantic connection without dependency semantics;
+- `blocks`: directed dependency where `source_task_id` blocks `target_task_id`;
+- `contains`: structural parent-child relation where the source contains the target.
 
-These relation types fit the visual graph model of the product:
-- tasks are nodes
-- relations are edges
-- node appearance may vary by task type
-- edge appearance may vary by relation type
+Provider-native variants such as duplicates, clones, epics, and custom hierarchy levels are intentionally outside the public `RelationType` enum.
 
-Provider-specific relation variants such as duplicates, clones, epics, or custom
-hierarchy levels are intentionally outside the public `RelationType` enum.
+`Relation.id` is an opaque provider handle. GitHub IDs are versioned; Jira structural hierarchy and issue-link IDs have different forms; Yandex IDs may include issue and link coordinates. Host code must not parse or construct them.
 
-## Models
-```python
-class Relation(BaseModel):
-    id: str | None = None
-    source_task_id: str
-    target_task_id: str
-    relation_type: RelationType
+## Default provider mapping
 
-
-class CreateRelationInput(BaseModel):
-    source_task_id: str
-    target_task_id: str
-    relation_type: RelationType
-
-
-class UpdateRelationInput(BaseModel):
-    source_task_id: str
-    target_task_id: str
-    relation_type: RelationType
-```
-
-## Default Provider Mapping
 | Shared relation | Jira default | Yandex Tracker default | GitHub |
 | --- | --- | --- | --- |
-| `relates` | issue link type `Relates` | native `relates` link | native `relates_to` |
-| `blocks` | issue link type `Blocks` | native `is dependent by` / `depends on` | native `blocked by` / `blocking` dependency |
-| `contains` | structural hierarchy (`parent` / `subtask`) | native `is parent task for` / `is subtask for` | native parent issue / sub-issues |
+| `relates` | issue link type `Relates` | native `relates` | native `relates_to` |
+| `blocks` | issue link type `Blocks` | `is dependent by` / `depends on` | `blocked_by` / `blocking` |
+| `contains` | structural hierarchy (`parent` / subtask) | `is parent task for` / `is subtask for` | parent issue / sub-issues |
 
-## Relation Mapping Config
-Use `RelationMappingConfig` when Jira or Yandex defaults are not enough.
-GitHub uses fixed native semantics and does not need relation-label mapping.
+GitHub `relates` is symmetric and canonicalized by global issue ID. For `source blocks target`, GitHub adds the source as a `blocked_by` dependency of the target. Adding a sub-issue uses `replace_parent=False` and never silently replaces an existing parent.
+
+## Batch reads
+
+```python
+batch = await client.list_relations_many(task_ids)
+
+for relation in batch.relations:
+    print(relation)
+
+for task_id, error in batch.failures.items():
+    print(f"Could not read {task_id}: {error}")
+```
+
+`RelationBatch` contains:
+
+- `relations`: a tuple deduplicated by `(source_task_id, target_task_id, relation_type)`;
+- `failures`: a mapping from task ID to the normalized `TrackerClientError` raised for that task.
+
+A failure for one task does not discard relations read for other tasks. The method preserves relations pointing outside `task_ids`; filtering edges to an on-board subset is a host application policy.
+
+Batch reads bound high-level task reads and transport requests. Jira/Yandex execute sequentially per client; GitHub uses the configured concurrency. The single `list_relations(task_id)` GitHub operation still fans out to parent, sub-issues, both dependency directions, and related issues.
+
+## Jira relation options
+
+Provider-specific mapping lives in `JiraOptions`, not in the shared domain:
 
 ```python
 from trackerkit import (
+    JiraAuthConfig,
     JiraContainsMode,
     JiraLinkTypeMapping,
+    JiraOptions,
     JiraRelationMappingConfig,
-    RelationMappingConfig,
     RelationType,
+    TrackerClient,
 )
 
-relation_mapping = RelationMappingConfig(
-    jira=JiraRelationMappingConfig(
+options = JiraOptions(
+    relation_mapping=JiraRelationMappingConfig(
         contains_mode=JiraContainsMode.HYBRID,
         contains_link_mappings=(
             JiraLinkTypeMapping(
@@ -78,114 +79,65 @@ relation_mapping = RelationMappingConfig(
         ),
     )
 )
-```
-
-The primary path is to pass `RelationMappingConfig` explicitly during client
-initialization. For examples, tests, or host services that intentionally use
-environment-based settings, you can build the same optional Jira mapping from
-environment variables:
-
-```python
-from trackerkit import RelationMappingConfig, TrackerClient
 
 client = TrackerClient(
-    provider="jira",
-    auth_data={...},
-    relation_mapping=RelationMappingConfig.from_env(),
+    JiraAuthConfig(
+        base_url="https://jira.example.com",
+        access_token="personal-access-token",
+    ),
+    options=options,
 )
 ```
 
-Supported Jira env variables:
-- `JIRA_RELATES_LINK_TYPES`
-- `JIRA_BLOCKS_LINK_TYPES`
-- `JIRA_CONTAINS_LINK_TYPES`
-- `JIRA_CONTAINS_MODE`
+`JiraOptions.from_env()` supports `JIRA_DEPLOYMENT` and these mapping keys:
 
-`*_LINK_TYPES` values can use the simple type-name format:
+- `JIRA_RELATES_LINK_TYPES`;
+- `JIRA_BLOCKS_LINK_TYPES`;
+- `JIRA_CONTAINS_LINK_TYPES`;
+- `JIRA_CONTAINS_MODE`.
 
-```text
-Type name;Another type
-```
+Link values use `Type;Another type` or the stricter `Type|outward label|inward label` form. When contains mappings are provided without an explicit mode, `custom_link_mapping` is selected.
 
-For stricter matching, include Jira direction labels:
+Modes:
 
-```text
-JIRA_BLOCKS_LINK_TYPES=Blocks|blocks|is blocked by
-```
+- `structural_hierarchy` (default): read/create contains through issue hierarchy;
+- `custom_link_mapping`: use only configured issue links for contains;
+- `hybrid`: read both models; create uses hierarchy first.
 
-When `JIRA_CONTAINS_LINK_TYPES` is set and `JIRA_CONTAINS_MODE` is not set,
-`contains` uses `custom_link_mapping` so relation create/delete can use Jira issue links.
+Deleting or replacing a structural Jira `contains` relation is intentionally rejected because safe generic parent removal is not reliable across Jira configurations. For full contains CRUD, configure a dedicated custom link type.
 
-### Jira modes
-- `structural_hierarchy` - default mode; `contains` is read and created through hierarchy, not through issue links
-- `custom_link_mapping` - `contains` is handled only through configured link types
-- `hybrid` - read both hierarchy and configured custom link types; create uses hierarchy first
+## Yandex relation options
 
-## CRUD Behavior Notes
-### Jira
-- `relates` and `blocks` use issue link CRUD
-- `contains` defaults to hierarchy by setting the child issue parent
-- deleting a structural `contains` relation is intentionally blocked because safe generic parent removal is not reliable across Jira setups
-- for full CRUD for `contains`, use `custom_link_mapping` or `hybrid` with a dedicated custom link type
+`YandexTrackerOptions.relation_mapping` overrides native outward/inward values for the three canonical relation types. Creation always uses the configured outward value from source to target.
 
-### Yandex Tracker
-- all three core relation types use native issue links
-- `create_relation()` always creates the provider-native outward value from `source_task_id` to `target_task_id`
-- `update_relation()` is modeled as replace: delete old link, create new link
+## Replacement semantics
 
-### GitHub
-- `relates` uses list/add/remove operations on `/relates_to`; the relation is symmetric, so the adapter canonicalizes endpoint order by global issue ID to avoid duplicate reverse edges
-- `blocks` uses `/dependencies/blocked_by` and `/dependencies/blocking`; for `source blocks target`, the adapter adds the source as a `blocked_by` dependency of the target
-- `contains` uses parent, `/sub_issues`, and `/sub_issue` endpoints; the source is the parent and the target is the sub-issue
-- adding a sub-issue never silently replaces an existing parent (`replace_parent=False`); GitHub requires both issues to belong to the same repository owner
-- relation IDs are opaque, versioned handles containing both task handles and relation type; host code must not parse them
-- `update_relation()` is modeled as delete + create
-- a full relation read fans out to the native related/dependency/hierarchy endpoints; use bounded concurrency and avoid unnecessary polling
+`update_relation()` means replace. It no longer blindly deletes the old relation first:
 
-## Provider Capability Summary
+1. replacements are serialized per client;
+2. the new relation is created;
+3. if the provider returns the old ID, the operation is treated as an idempotent no-op;
+4. otherwise the old relation is deleted;
+5. if old deletion fails, the adapter attempts to delete the new relation and restore the original state.
+
+If compensation fails or the new relation has no delete handle, `ProviderError` explicitly reports that provider state may contain both relations.
+
+This is safer than delete-first, but it is **not a distributed transaction** and cannot prevent every race with other clients or external editors. Provider uniqueness constraints still apply.
+
+## Capability summary
+
 | Provider | Relations | Users | Comments |
 | --- | --- | --- | --- |
-| Jira | implemented for core relation types | not implemented | list and create |
-| Yandex Tracker | implemented for core relation types | not implemented | list and create |
-| GitHub | implemented for core relation types | not implemented | list and create |
+| Jira | implemented for core types, subject to structural-contains limits | not implemented | list and create |
+| Yandex Tracker | implemented for core types | not implemented | list and create |
+| GitHub | implemented for core types | not implemented | list and create |
+
+Use `client.supports(Capability.LIST_RELATIONS_MANY)` for runtime discovery.
 
 ## Sources
-- GitHub: [Issues and related issues](https://docs.github.com/en/rest/issues/issues)
-- GitHub: [Issue dependencies](https://docs.github.com/en/rest/issues/issue-dependencies)
-- GitHub: [Sub-issues](https://docs.github.com/en/rest/issues/sub-issues)
-- GitHub: [REST API rate limits](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api)
 
-## Example
-```python
-from trackerkit import (
-    CreateRelationInput,
-    RelationType,
-    TrackerClient,
-    UpdateRelationInput,
-)
-
-async with TrackerClient(
-    provider="github",
-    auth_data={"access_token": "secret"},
-) as client:
-    relations = await client.list_relations(task_id="github-task-handle")
-
-    created = await client.create_relation(
-        CreateRelationInput(
-            source_task_id="github-source-handle",
-            target_task_id="github-target-handle",
-            relation_type=RelationType.BLOCKS,
-        )
-    )
-
-    updated = await client.update_relation(
-        created.id,
-        UpdateRelationInput(
-            source_task_id="github-source-handle",
-            target_task_id="github-other-target-handle",
-            relation_type=RelationType.BLOCKS,
-        ),
-    )
-
-    await client.delete_relation(updated.id)
-```
+- [Jira issue linking model](https://developer.atlassian.com/cloud/jira/platform/issue-linking-model/)
+- [Yandex Tracker issue links](https://yandex.ru/support/tracker/en/api-ref/issues/link-issue)
+- [GitHub related issues](https://docs.github.com/en/rest/issues/issues)
+- [GitHub issue dependencies](https://docs.github.com/en/rest/issues/issue-dependencies)
+- [GitHub sub-issues](https://docs.github.com/en/rest/issues/sub-issues)

@@ -43,11 +43,7 @@ class YandexTrackerQueryPolicy:
         filtered = tasks
 
         if effective_query.project_id is not None:
-            filtered = [
-                task
-                for task in filtered
-                if task.project_id == effective_query.project_id
-            ]
+            filtered = [task for task in filtered if task.project_id == effective_query.project_id]
 
         if effective_query.assignee_id is not None:
             filtered = [
@@ -71,4 +67,3 @@ class YandexTrackerQueryPolicy:
             ]
 
         return filtered
-

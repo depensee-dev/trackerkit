@@ -11,6 +11,17 @@ class JiraQueryBuilder:
         return (self._build_jql(query), self.task_fields)
 
     @staticmethod
+    def is_bounded(query: TaskQuery | None) -> bool:
+        return query is not None and any(
+            (
+                query.project_id,
+                query.assignee_id,
+                query.status_id,
+                query.updated_since,
+            )
+        )
+
+    @staticmethod
     def _escape_jql_string(value: str) -> str:
         # JQL string literals are double-quoted; backslash and double quote
         # must be escaped to avoid breaking out of the literal.

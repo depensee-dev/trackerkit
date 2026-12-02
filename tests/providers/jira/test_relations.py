@@ -6,7 +6,7 @@ import pytest
 
 from trackerkit.domain.enums import RelationType
 from trackerkit.domain.models import CreateRelationInput
-from trackerkit.domain.relation_mapping import (
+from trackerkit.providers.jira.config import (
     JiraContainsMode,
     JiraLinkTypeMapping,
     JiraRelationMappingConfig,

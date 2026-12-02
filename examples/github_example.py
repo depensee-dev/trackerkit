@@ -6,6 +6,7 @@ from _base import wait_for_enter
 from _env import load_env
 
 from trackerkit import (
+    ConnectionOptions,
     CreateRelationInput,
     CreateTaskInput,
     GitHubAuthConfig,
@@ -39,9 +40,8 @@ async def main() -> None:
     )
 
     client = TrackerClient(
-        provider="github",
-        auth_data=auth_config.model_dump(exclude_none=True),
-        connection_timeout=20,
+        auth_config,
+        connection=ConnectionOptions(timeout_seconds=20),
     )
 
     try:
@@ -96,7 +96,7 @@ async def main() -> None:
                 ),
                 start=1,
             ):
-                task = await client.create_task(
+                result = await client.create_task(
                     CreateTaskInput(
                         title=title,
                         description=(
@@ -110,8 +110,11 @@ async def main() -> None:
                         due_date=datetime(2026, 11, 27, tzinfo=UTC) if index == 1 else None,
                     )
                 )
+                task = result.task
                 created_tasks.append(task)
                 print(task)
+                if result.ignored_fields:
+                    print(f"Fields not applied by GitHub: {result.ignored_fields}")
 
             created_tasks[0] = await client.get_task(created_tasks[0].id)
             print("github: root task fields")
@@ -129,7 +132,9 @@ async def main() -> None:
             }
             if created_tasks[0].reporter is not None:
                 update["assignee_id"] = created_tasks[0].reporter.id
-            await client.update_task(created_tasks[0].id, UpdateTaskInput(**update))
+            result = await client.update_task(created_tasks[0].id, UpdateTaskInput(**update))
+            if result.ignored_fields:
+                print(f"Fields not applied by GitHub: {result.ignored_fields}")
             created_tasks[0] = await client.get_task(created_tasks[0].id)
             print("github: root task fields after update")
             print(created_tasks[0])
@@ -156,14 +161,11 @@ async def main() -> None:
                 print(f"github: created {relation_type.value} relation")
                 print(relation)
 
-            print("github: relations for root task")
-            print(await client.list_relations(root_task.id))
-            for target_task, relation_type in relation_specs:
-                print(
-                    f"github: relations for {relation_type.value} target "
-                    f"{target_task.key or target_task.id}"
-                )
-                print(await client.list_relations(target_task.id))
+            print("github: relations")
+            relation_batch = await client.list_relations_many(task.id for task in created_tasks)
+            print(relation_batch.relations)
+            if relation_batch.failures:
+                print(f"Relations that could not be read: {relation_batch.failures}")
 
             wait_for_enter("Three relations created. Check them in GitHub before cleanup.")
         finally:
@@ -175,14 +177,18 @@ async def main() -> None:
                 except TrackerClientError as error:
                     print(f"Could not delete relation {relation.id}: {error}")
 
-            wait_for_enter("Relations deleted where supported. Check GitHub before task delete.")
+            if created_relations:
+                wait_for_enter(
+                    "Relations deleted where supported. Check GitHub before task delete."
+                )
 
             for task in reversed(created_tasks):
                 try:
                     await client.delete_task(task.id)
                 except TrackerClientError as error:
                     print(f"Could not delete task {task.id}: {error}")
-            wait_for_enter("Tasks deleted. Check them in GitHub after delete.")
+            if created_tasks:
+                wait_for_enter("Tasks deleted. Check them in GitHub after delete.")
         print("github: done")
     finally:
         await client.close()

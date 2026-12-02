@@ -5,31 +5,17 @@ from trackerkit.domain.errors import ConfigurationError
 
 
 class ProviderAuthConfig(BaseModel):
-    """Base auth config shared by all provider-specific auth models."""
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
-    # `extra="ignore"` lets the facade pass provider-agnostic kwargs
-    # (e.g. `max_retries`) without leaking provider checks into it.
-    model_config = ConfigDict(frozen=True, extra="ignore")
-
-    provider: Provider
-    timeout_seconds: float = Field(default=5.0, gt=0)
+    provider: Provider | str
 
 
 class JiraAuthConfig(ProviderAuthConfig):
-    """Jira auth data.
-
-    Expected fields:
-    - `base_url`
-    - exactly one of `access_token` or `api_token`
-    - optional `max_retries`
-    """
-
     provider: Provider = Provider.JIRA
     base_url: str
     email: str | None = None
     api_token: str | None = None
     access_token: str | None = None
-    max_retries: int = Field(default=2, ge=0)
 
     @model_validator(mode="after")
     def validate_auth(self) -> "JiraAuthConfig":
@@ -39,17 +25,14 @@ class JiraAuthConfig(ProviderAuthConfig):
             raise ConfigurationError(
                 "JiraAuthConfig expects only one of api_token or access_token."
             )
+        if self.api_token and not self.email:
+            raise ConfigurationError("Jira Cloud API tokens require email; use basic auth fields.")
+        if self.access_token and self.email:
+            raise ConfigurationError("email is used only together with api_token.")
         return self
 
 
 class YandexTrackerAuthConfig(ProviderAuthConfig):
-    """Yandex Tracker auth data.
-
-    Expected fields:
-    - exactly one of `token` or `iam_token`
-    - exactly one of `org_id` or `cloud_org_id`
-    """
-
     provider: Provider = Provider.YANDEX_TRACKER
     token: str | None = None
     iam_token: str | None = None
@@ -76,10 +59,7 @@ class YandexTrackerAuthConfig(ProviderAuthConfig):
 
 
 class GitHubAuthConfig(ProviderAuthConfig):
-    """GitHub auth data for a personal or OAuth user access token."""
-
     provider: Provider = Provider.GITHUB
     access_token: str = Field(min_length=1)
     base_url: str = "https://api.github.com"
     api_version: str = "2026-03-10"
-    max_concurrency: int = Field(default=10, ge=1, le=100)

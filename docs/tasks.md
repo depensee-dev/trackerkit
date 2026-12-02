@@ -1,83 +1,96 @@
 # Tasks
 
 ## Methods
+
 ```python
 await client.get_task(task_id: str) -> Task
 await client.list_tasks(query: TaskQuery | None = None) -> list[Task]
-await client.count_tasks(query: TaskQuery | None = None) -> int
-await client.create_task(payload: CreateTaskInput) -> Task
-await client.update_task(task_id: str, payload: UpdateTaskInput) -> Task
+await client.count_tasks(query: TaskQuery | None = None) -> TaskCount
+await client.create_task(payload: CreateTaskInput) -> TaskWriteResult
+await client.update_task(task_id: str, payload: UpdateTaskInput) -> TaskWriteResult
 await client.delete_task(task_id: str) -> None
 ```
 
-## Models
+## Task model
 
-### Task
-- `id`: `str`
-- `key`: `str | None`
-- `title`: `str`
-- `description`: `str | None`
-- `project_id`: `str | None`
-- `status`: `Status | None`
-- `state`: `open` | `done` | `None` — portable state derived from the provider status. `Status.category` stays the provider's own category
-- `priority`: `TaskPriority | None` — `low`, `medium`, or `high`
-- `work_type`: `TaskWorkType | None` — `bug`, `feature`, `task`, or `refactor`
-- `assignee`: `User | None`
-- `reporter`: `User | None`
-- `created_at`: `datetime | None`
-- `updated_at`: `datetime | None`
-- `start_date`: `datetime | None`
-- `due_date`: `datetime | None`
-- `url`: `str | None`
+- `id`, `key`: provider-specific opaque identifiers;
+- `title`, `description`, `project_id`;
+- `status`: provider status; `state`: portable `open` / `done` derived from it;
+- `priority`: `low`, `medium`, or `high`;
+- `work_type`: `bug`, `feature`, `task`, or `refactor`;
+- `assignee`, `reporter`;
+- `created_at`, `updated_at`, `start_date`, `due_date`, `url`.
 
-### TaskQuery
-- `project_id`: `str | None`
-- `assignee_id`: `str | None`
-- `status_id`: `str | None`
-- `updated_since`: `datetime | None`
-- `limit`: `int | None` — soft cap on materialized rows; honored by GitHub, ignored by Jira/Yandex because their server queries are already bounded. GitHub fetches all matching issues when omitted.
+Task and relation IDs must remain opaque to host code. In particular, GitHub IDs are versioned handles containing issue and repository coordinates.
 
-### CreateTaskInput
-- `title`: `str`
-- `description`: `str | None`
-- `project_id`: `str | None`
-- `assignee_id`: `str | None`
-- `status_id`: `str | None` — exact provider status. Mutually exclusive with `state`
-- `state`: `open` | `done` | `None` — portable state. Mutually exclusive with `status_id`
-- `priority`: `low` | `medium` | `high` | `None`
-- `work_type`: `bug` | `feature` | `task` | `refactor` | `None`
-- `start_date`: `datetime | None`
-- `due_date`: `datetime | None`
+## Query
 
-### UpdateTaskInput
-- `title`: `str | None`
-- `description`: `str | None`
-- `assignee_id`: `str | None`
-- `status_id`: `str | None`
-- `state`: `open` | `done` | `None`
-- `priority`: `low` | `medium` | `high` | `None`
-- `work_type`: `bug` | `feature` | `task` | `refactor` | `None`
-- `start_date`: `datetime | None`
-- `due_date`: `datetime | None`
+`TaskQuery` supports `project_id`, `assignee_id`, `status_id`, `updated_since`, and `limit`.
 
-On update, a field that was not passed stays unchanged. An explicit `null` clears assignee and dates where the provider can store a clear. `status_id` and `state` cannot both be set. The task author is read-only.
+`limit` is now honored by all built-in providers:
 
-## Notes
-- `get_task()` returns one task by provider-specific identifier.
-- `list_tasks()` supports a common query model only.
-- provider-specific fields are intentionally excluded from the shared contract.
-- `Jira`, `Yandex Tracker`, and `GitHub` implement this section subject to documented capability limits.
-- In `GitHub`, `list_tasks()`, `count_tasks()`, and `create_task()` require `TaskQuery.project_id` / `CreateTaskInput.project_id`. This avoids an unbounded scan across every accessible repository.
-- In `Yandex Tracker`, unified `Task` maps to issue, and `Task.project_id` maps to queue key.
-- In `Yandex Tracker`, direct issue deletion is unsupported by the adapter.
-- Some status transitions depend on provider-specific rules and permissions.
-- The public library API is async, while some provider transports may wrap sync SDKs internally.
+- Jira passes it as `maxResults`;
+- Yandex stops consuming the lazy paginated iterator after the requested number of rows;
+- GitHub applies it after pull-request filtering.
+
+Omitting `limit` allows full pagination. A non-positive limit returns an empty list without issuing a task-list request. The facade may still perform its configured connection diagnostic first.
+
+Jira Cloud list and count require at least one restrictive filter (`project_id`, `assignee_id`, `status_id`, or `updated_since`). Data Center permits an unbounded query. GitHub list/count/create require repository scope through `project_id`; this avoids scanning every accessible repository.
+
+## Count result and precision
+
+```python
+count = await client.count_tasks(TaskQuery(project_id=project_id))
+print(count.value, count.is_exact)
+```
+
+`count_tasks()` no longer returns a bare integer:
+
+| Provider | `TaskCount.value` | `is_exact` |
+| --- | --- | --- |
+| Jira Cloud | Result of `/search/approximate-count`; recent updates may not be immediately visible | `False` |
+| Jira Server / Data Center | Legacy search `total` | `True` |
+| Yandex Tracker | Dedicated issue-count endpoint | `True` |
+| GitHub | Issue search `total_count` | `True` |
+
+Callers that enforce a hard limit must not treat an approximate Jira Cloud count as a guarantee. Recheck the number of materialized tasks after listing.
+
+## Write result
+
+Create and update return `TaskWriteResult`:
+
+```python
+result = await client.create_task(
+    CreateTaskInput(
+        title="Prepare release notes",
+        description="Draft the release notes",
+        project_id="123456789",
+        due_date=deadline,
+    )
+)
+
+created = result.task
+if result.ignored_fields:
+    print("Requested but not applied:", result.ignored_fields)
+```
+
+`ignored_fields` is a tuple of `TaskField` values: `title`, `description`, `assignee_id`, `status_id`, `state`, `priority`, `work_type`, `start_date`, or `due_date`.
+
+The result is built by comparing explicitly requested values with the task read back from the provider. It distinguishes an unapplied field from a field that is simply empty. Unprovided update fields are not reported.
+
+Examples:
+
+- Jira has no stable canonical start field, so a requested `start_date` is reported as ignored;
+- GitHub reports priority/work type/dates when the repository owner lacks the matching issue type or issue field;
+- an unavailable priority mapping or status transition is visible instead of silently disappearing.
+
+An omitted update field stays unchanged. Explicit `None` clears assignee and dates only where the provider supports clearing. `status_id` and `state` are mutually exclusive.
+
+Yandex SDK updates automatically send the issue version in `If-Match`; a stale update is normalized to `ConflictError`. Jira and GitHub do not expose a common optimistic-concurrency guarantee through this contract. Multi-step writes are not provider transactions.
 
 ## Canonical priority and work type
 
-The shared fields are optional. Each provider has an explicit mapping table;
-unknown values return `None` and are never inferred from aliases or localized
-labels.
+Unknown provider values return `None`; aliases and localized labels are not guessed.
 
 | Canonical value | Jira | Yandex Tracker (stable keys) | GitHub |
 | --- | --- | --- | --- |
@@ -89,80 +102,36 @@ labels.
 | `work_type=task` | `Task`, `Sub-task` | `task`, `subtask` | `Task` |
 | `work_type=refactor` | `Refactor`, `Refactoring` | `refactor`, `refactoring` | `Refactor` |
 
-Jira reads `priority.name` and `issuetype.name`. Yandex reads the `key` of its
-priority/type objects, so localization of `display` does not affect mapping.
-GitHub reads native `type.name` and the single-select issue field named exactly
-`Priority` (case-insensitive) from `issue_field_values`. Other GitHub fields,
-including `Effort`, are not mapped to these properties.
+Jira reads `priority.name` and `issuetype.name`. Yandex reads stable object keys. GitHub reads native issue `type.name` and the single-select issue field `Priority` from `issue_field_values`.
 
-## GitHub Mapping and Limits
-- `Task` maps to an issue inside a repository; pull requests returned by Issues endpoints are excluded.
-- `Task.id` is an opaque, versioned handle containing global issue ID, repository ID, and issue number. Do not parse or construct it in host code.
-- `Task.key` is `owner/repository#number`.
-- `Task.project_id` is the numeric repository ID.
-- `title`, `description`, `assignee`, `reporter`, timestamps, and `url` map to `title`, `body`, `assignee`, `user`, `created_at` / `updated_at`, and `html_url`.
-- `User.id` is the GitHub login because issue filters and assignee writes accept logins.
-- Only `open` and `closed` status IDs are supported. Categories are `todo` and `done` respectively. `Task.state` is `open` or `done`. GitHub Projects status fields are not issue workflow states and are not mapped.
-- `start_date` is written to a date issue field named `Start date`. `due_date` is written to `Due date`, or to `Target date` when `Due date` is absent. Milestone dates are not used. A missing field leaves the value unset.
-- `priority` and the start/due dates are issue fields of the repository owner. An organization is read at `/orgs/{org}/issue-fields`; a personal account is read at `/user/issue-fields`, and only when that account is the authenticated user. The repository `owner.type` selects the route. A missing permission leaves the value unset.
-- `work_type` is an enabled issue type from `/repos/{owner}/{repo}/issue-types` (`Bug`, `Feature`, `Task`, or `Refactor`).
-- Creating a done issue is implemented as create followed by close.
-- `delete_task()` uses the GraphQL `deleteIssue` mutation. `issueId` is the issue `node_id` from the REST issue payload. Closing an issue is not deletion.
-- Updating `assignee_id` sends a one-element `assignees` list and therefore replaces the existing assignee set, consistent with the canonical single-assignee model.
-- Multiple assignees are otherwise collapsed to the first provider `assignee` on read.
-- GitHub relation reads use several native endpoints per issue. The transport limits concurrency per client, and callers should avoid unbounded fan-out across large repositories.
+## GitHub mapping and limits
 
-## Provider Mapping
+- `Task` maps to an issue; pull requests are excluded.
+- `Task.key` is `owner/repository#number`; `Task.project_id` is the numeric repository ID.
+- `User.id` is the GitHub login.
+- Only `open` and `closed` statuses are supported. GitHub Projects status fields are not issue workflow states.
+- `start_date` maps to `Start date`; `due_date` maps to `Due date`, then `Target date` as fallback.
+- Priority and dates use issue fields owned by the repository owner. Missing fields or permissions produce an ignored-field result on writes.
+- `work_type` uses enabled repository issue types (`Bug`, `Feature`, `Task`, or `Refactor`).
+- Creating a done issue is create followed by close.
+- `delete_task()` uses the GraphQL `deleteIssue` mutation and the issue `node_id`. Personal repositories allow deletion only for the account owner; organization repositories require an admin/owner account and issue deletion enabled for the organization. See [GitHub issue deletion rules](https://docs.github.com/en/issues/tracking-your-work-with-issues/administering-issues/deleting-an-issue).
+- Updating `assignee_id` replaces the assignee set with zero or one login, consistent with the canonical single-assignee model.
+- Multiple provider assignees collapse to the first on read.
+
+## Provider mapping
+
 | Shared entity | Jira | Yandex Tracker | GitHub |
 | --- | --- | --- | --- |
 | `Task` | issue / work item | issue inside queue | issue inside repository |
 | `Status` | workflow status | queue workflow status | `open` / `closed` state |
 | `User.id` | account ID | provider user ID / login | login |
+| `Task.project_id` | Jira project | queue key | numeric repository ID |
 
-## Entity Relationship
-- `Task.project_id` points to the parent `Project`.
-- In `Yandex Tracker`, this means each task belongs to a queue represented by unified `Project`.
-- In `GitHub`, each issue belongs to a repository represented by unified `Project`.
-
-## Relation Mapping
-`Relation` is a shared task-to-task edge in the canonical model.
-The detailed CRUD contract and provider-specific mapping rules live in `docs/relations.md`.
-
-| Shared relation | Jira | Yandex Tracker | GitHub |
-| --- | --- | --- | --- |
-| `relates` | configurable relates-style issue link | native `relates` | native `relates_to` |
-| `blocks` | Blocks-style issue link | `depends on` / `is dependent by` | `blocked by` / `blocking` |
-| `contains` | parent-child or subtask hierarchy | parent/subtask link | parent issue / sub-issues |
+Yandex Tracker does not support direct issue deletion through this adapter. Some status transitions depend on provider-specific rules and permissions.
 
 ## Sources
-- Jira: [Issue linking model](https://developer.atlassian.com/cloud/jira/platform/issue-linking-model/)
-- Jira: [Configure the work type hierarchy](https://support.atlassian.com/jira-cloud-administration/docs/configure-the-issue-type-hierarchy/)
-- Yandex Tracker: [Linking issues](https://yandex.ru/support/tracker/en/api-ref/issues/link-issue)
-- GitHub: [Issues REST API](https://docs.github.com/en/rest/issues/issues)
-- GitHub: [Sub-issues REST API](https://docs.github.com/en/rest/issues/sub-issues)
-- GitHub: [Issue dependencies REST API](https://docs.github.com/en/rest/issues/issue-dependencies)
 
-## Example
-```python
-from trackerkit import CreateTaskInput, TaskQuery, TrackerClient, UpdateTaskInput
-
-async with TrackerClient(
-    provider="github",
-    auth_data={"access_token": "secret"},
-) as client:
-    tasks = await client.list_tasks(TaskQuery(project_id="123456789"))
-
-    created = await client.create_task(
-        CreateTaskInput(
-            title="Prepare release notes",
-            description="Draft the release notes for sprint 12",
-            project_id="123456789",
-        )
-    )
-
-    fetched = await client.get_task(created.id)
-    updated = await client.update_task(
-        fetched.id,
-        UpdateTaskInput(description="Updated release notes draft"),
-    )
-```
+- [Jira issue search](https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-issue-search/)
+- [Jira issue linking model](https://developer.atlassian.com/cloud/jira/platform/issue-linking-model/)
+- [Yandex Tracker issue links](https://yandex.ru/support/tracker/en/api-ref/issues/link-issue)
+- [GitHub Issues](https://docs.github.com/en/rest/issues/issues)
