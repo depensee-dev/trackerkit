@@ -42,6 +42,14 @@ class TaskField(str, Enum):
     DUE_DATE = "due_date"
 
 
+class TaskFieldIssueReason(str, Enum):
+    FIELD_NOT_FOUND = "field_not_found"
+    OPTION_MISSING = "option_missing"
+    UNSUPPORTED = "unsupported"
+    TRANSITION_UNAVAILABLE = "transition_unavailable"
+    NOT_APPLIED = "not_applied"
+
+
 class RelationType(str, Enum):
     RELATES = "relates"
     BLOCKS = "blocks"

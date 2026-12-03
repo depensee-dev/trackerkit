@@ -5,7 +5,7 @@ Unified async client library for Jira, Yandex Tracker, and GitHub integrations.
 ## Status
 
 - early-stage internal library;
-- current package version: **0.5.0**;
+- current package version: **0.5.1**;
 - maintained providers: Jira, Yandex Tracker, GitHub Issues;
 - API and provider coverage may continue to evolve.
 
@@ -20,7 +20,7 @@ pip install trackerkit
 Install from a Git tag:
 
 ```bash
-pip install "git+https://github.com/depensee-dev/trackerkit.git@v0.5.0"
+pip install "git+https://github.com/depensee-dev/trackerkit.git@v0.5.1"
 ```
 
 For local development:
@@ -45,7 +45,7 @@ pip install .
 - project and task reads/writes subject to documented provider limits;
 - relation CRUD and bounded batch relation reads with per-task failures;
 - exactness-aware task counts;
-- explicit ignored fields in task write results;
+- explicit ignored fields and structured field-issue reasons in task write results;
 - runtime operation discovery through `client.supports(...)`;
 - single-flight connection checks with generation-safe invalidation;
 - serialized synchronous SDK transports and coordinated asynchronous shutdown;
@@ -100,10 +100,11 @@ Jira Cloud uses `email + api_token` with Basic authentication. Jira Server/Data 
 ```python
 result = await client.create_task(payload)
 created = result.task
-print(result.ignored_fields)
+for issue in result.field_issues:
+    print(issue.field, issue.reason)
 ```
 
-`ignored_fields` identifies explicitly requested fields that were not applied. It makes missing provider fields, unsupported start dates, unavailable mappings, and unapplied status transitions visible to callers.
+`ignored_fields` identifies explicitly requested fields that were not applied. The matching `field_issues` list adds structured reasons: missing fields/options, unsupported mappings, unavailable transitions, or an honest `not_applied` fallback. Permission and catalog transport failures raise their normalized provider errors instead of being disguised as missing fields.
 
 ### Relation batches
 

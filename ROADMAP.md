@@ -2,7 +2,7 @@
 
 `trackerkit` is a unified async client for task trackers. Its goal is a clear task/project/relation contract without leaking provider SDK, concurrency, and lifecycle details into host applications.
 
-**Last updated:** 2026-12-02 — 0.5.0 concurrency, lifecycle, Jira Cloud, and explicit result contracts.
+**Last updated:** 2026-12-03 — 0.5.1 field diagnostics and GitHub permission propagation.
 
 Jira, Yandex Tracker, and GitHub are the maintained providers. Engineering debt and verification details live in [TECH_ROADMAP.md](TECH_ROADMAP.md).
 
@@ -12,7 +12,8 @@ Released:
 
 - **0.3.x** — initial stabilization and provider fixes;
 - **0.4.x** — GitHub Issues, canonical metadata, task writes, comments, issue deletion;
-- **0.5.0** — typed configuration, safe concurrency/lifecycle, Jira Cloud search, exactness-aware counts, write results, relation batches, and capability discovery.
+- **0.5.0** — typed configuration, safe concurrency/lifecycle, Jira Cloud search, exactness-aware counts, write results, relation batches, and capability discovery;
+- **0.5.1** — structured field issues, reliable field-write readback, and explicit GitHub catalog permission failures.
 
 | Stage | Theme | Remaining deliverables |
 | --- | --- | --- |
@@ -20,7 +21,7 @@ Released:
 | **Later** | Integration data | Custom fields, complete transition controls, bulk writes |
 | **Someday** | Scale and auth | Optimized bulk relation loading, OAuth, token refresh, additional providers |
 
-## Current status (0.5.0)
+## Current status (0.5.1)
 
 ### Done
 
@@ -30,7 +31,8 @@ Released:
 - Serialized Jira/Yandex SDK calls, bounded GitHub HTTP concurrency, and coordinated idempotent shutdown for all providers.
 - Jira Cloud enhanced search and Data Center legacy search, with Basic Cloud auth and Bearer PAT auth.
 - `TaskCount` exposes Jira Cloud's approximate count explicitly; other count paths remain exact.
-- `TaskWriteResult` exposes requested fields not applied by the provider.
+- `TaskWriteResult` exposes requested fields not applied by the provider and their structured `field_issues` reasons.
+- GitHub field-catalog permission failures propagate with the original provider response and accepted-permissions header.
 - `list_relations_many()` provides bounded reads, semantic-edge deduplication, and per-task errors.
 - Relation replacement uses create-first, idempotent same-ID handling, and best-effort compensation.
 - Operation-level `Capability` checks and cross-provider contract tests.
@@ -49,7 +51,7 @@ Released:
 
 ### Verification boundary
 
-- 188 unit, facade, concurrency, and contract tests pass, including legacy Jira/Yandex payload and relation-direction regression coverage and Jira Server/Data Center search/auth coverage.
+- 196 unit, facade, concurrency, and contract tests pass, including legacy Jira/Yandex payload and relation-direction regression coverage and Jira Server/Data Center search/auth coverage.
 - The user confirmed the complete GitHub example after correcting repository access.
 - Jira/Yandex live validation after the refactor has not been rerun. The documentation does not treat mocked coverage as proof of live provider compatibility.
 

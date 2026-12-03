@@ -70,13 +70,21 @@ result = await client.create_task(
 )
 
 created = result.task
-if result.ignored_fields:
-    print("Requested but not applied:", result.ignored_fields)
+for issue in result.field_issues:
+    print("Requested but not applied:", issue.field, issue.reason)
 ```
 
-`ignored_fields` is a tuple of `TaskField` values: `title`, `description`, `assignee_id`, `status_id`, `state`, `priority`, `work_type`, `start_date`, or `due_date`.
+`ignored_fields` remains a tuple of `TaskField` values: `title`, `description`, `assignee_id`, `status_id`, `state`, `priority`, `work_type`, `start_date`, or `due_date`.
 
-The result is built by comparing explicitly requested values with the task read back from the provider. It distinguishes an unapplied field from a field that is simply empty. Unprovided update fields are not reported.
+`field_issues` is the matching structured diagnostic list. Each `TaskFieldIssue` contains `field` and `reason`:
+
+- `field_not_found`: the provider/owner has no matching writable field or issue type;
+- `option_missing`: the requested canonical priority or work type is absent from the provider catalog;
+- `unsupported`: the field has no stable canonical write mapping, such as Jira `start_date`;
+- `transition_unavailable`: no usable provider transition was found for the requested state;
+- `not_applied`: the value differs after the operation, but a more specific cause cannot be established reliably.
+
+The result is built by comparing explicitly requested values with the task read back from the provider, then attaching reasons from the adapter decision points. It distinguishes an unapplied field from a field that is simply empty. Unprovided update fields are not reported. A transport or permission failure while reading a required catalog raises its normalized error instead of being converted into a missing option.
 
 Examples:
 

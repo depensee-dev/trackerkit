@@ -5,6 +5,7 @@ from trackerkit.contracts.auth import GitHubAuthConfig
 from trackerkit.contracts.config import ExecutionOptions
 from trackerkit.domain.enums import ConnectionErrorKind, Provider
 from trackerkit.domain.errors import ClientClosedError
+from trackerkit.providers.github.errors import GitHubForbiddenError, raise_github_error
 from trackerkit.providers.github.transport import GitHubTransport
 
 
@@ -122,6 +123,37 @@ async def test_delete_issue_posts_graphql_delete_issue_mutation() -> None:
 
 
 @pytest.mark.asyncio
+async def test_add_issue_field_values_returns_updated_values() -> None:
+    expected = [
+        {
+            "issue_field_id": 7,
+            "issue_field_name": "Priority",
+            "data_type": "single_select",
+            "single_select_option": {"id": 1, "name": "High"},
+        }
+    ]
+    transport = _transport(lambda request: httpx.Response(200, json=expected))
+
+    result = await transport.add_issue_field_values(
+        {"full_name": "octocat/project"}, 42, [{"field_id": 7, "value": "High"}]
+    )
+
+    assert result == expected
+    await transport.close()
+
+
+def test_forbidden_error_includes_accepted_permissions() -> None:
+    response = httpx.Response(
+        403,
+        json={"message": "Resource not accessible by personal access token"},
+        headers={"X-Accepted-GitHub-Permissions": "issues=write"},
+    )
+
+    with pytest.raises(GitHubForbiddenError, match="accepted permissions: issues=write"):
+        raise_github_error(response, "POST", "/repos/octocat/project/issues/42/issue-field-values")
+
+
+@pytest.mark.asyncio
 async def test_permission_error_does_not_report_rate_limit_reset() -> None:
     transport = _transport(
         lambda request: httpx.Response(
@@ -139,7 +171,7 @@ async def test_permission_error_does_not_report_rate_limit_reset() -> None:
 
 
 @pytest.mark.asyncio
-async def test_organization_issue_fields_use_the_org_route() -> None:
+async def test_organization_issue_fields_preserve_forbidden_response() -> None:
     seen: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -147,17 +179,22 @@ async def test_organization_issue_fields_use_the_org_route() -> None:
         return httpx.Response(
             403,
             json={"message": "Resource not accessible by personal access token"},
-            headers={"X-RateLimit-Remaining": "4999"},
+            headers={
+                "X-RateLimit-Remaining": "4999",
+                "X-Accepted-GitHub-Permissions": "issue_fields=read",
+            },
         )
 
     transport = _transport(handler)
-    fields = await transport.list_issue_fields(
-        {
-            "full_name": "depensee-dev/trackerkit",
-            "owner": {"login": "depensee-dev", "type": "Organization"},
-        }
-    )
-    assert fields == []
+    with pytest.raises(GitHubForbiddenError) as error:
+        await transport.list_issue_fields(
+            {
+                "full_name": "depensee-dev/trackerkit",
+                "owner": {"login": "depensee-dev", "type": "Organization"},
+            }
+        )
+    assert "Resource not accessible by personal access token" in str(error.value)
+    assert "accepted permissions: issue_fields=read" in str(error.value)
     assert seen == ["/orgs/depensee-dev/issue-fields"]
     await transport.close()
 
@@ -288,4 +325,19 @@ async def test_successful_response_with_invalid_json_is_provider_error() -> None
 
     with pytest.raises(ProviderError, match="invalid JSON"):
         await transport.get_current_user()
+    await transport.close()
+
+
+@pytest.mark.asyncio
+async def test_issue_fields_not_found_still_means_empty_catalog() -> None:
+    transport = _transport(lambda request: httpx.Response(404, json={"message": "Not Found"}))
+
+    fields = await transport.list_issue_fields(
+        {
+            "full_name": "octocat/project",
+            "owner": {"login": "octocat", "type": "Organization"},
+        }
+    )
+
+    assert fields == []
     await transport.close()

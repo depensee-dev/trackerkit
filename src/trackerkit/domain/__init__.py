@@ -4,6 +4,7 @@ from trackerkit.domain.enums import (
     Provider,
     RelationType,
     TaskField,
+    TaskFieldIssueReason,
     TaskPriority,
     TaskState,
     TaskWorkType,
@@ -37,7 +38,7 @@ from trackerkit.domain.models import (
     User,
     Workspace,
 )
-from trackerkit.domain.results import RelationBatch, TaskCount, TaskWriteResult
+from trackerkit.domain.results import RelationBatch, TaskCount, TaskFieldIssue, TaskWriteResult
 
 __all__ = [
     "AuthenticationError",
@@ -64,6 +65,8 @@ __all__ = [
     "Task",
     "TaskCount",
     "TaskField",
+    "TaskFieldIssue",
+    "TaskFieldIssueReason",
     "TaskPriority",
     "TaskQuery",
     "TaskState",

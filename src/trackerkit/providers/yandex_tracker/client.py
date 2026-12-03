@@ -3,7 +3,15 @@ from typing import Any
 
 from trackerkit.contracts.auth import YandexTrackerAuthConfig
 from trackerkit.contracts.config import ConnectionOptions, ExecutionOptions, ProviderOptions
-from trackerkit.domain.enums import Capability, Provider, TaskPriority, TaskState, TaskWorkType
+from trackerkit.domain.enums import (
+    Capability,
+    Provider,
+    TaskField,
+    TaskFieldIssueReason,
+    TaskPriority,
+    TaskState,
+    TaskWorkType,
+)
 from trackerkit.domain.errors import (
     ConfigurationError,
     ProviderCapabilityError,
@@ -142,21 +150,34 @@ class YandexTrackerClient(BaseTaskTrackerAdapter):
             data["start"] = _date_text(payload.start_date)
         if payload.due_date is not None:
             data["deadline"] = _date_text(payload.due_date)
+        reasons: dict[TaskField, TaskFieldIssueReason] = {}
         priority = await self._known_priority(payload.priority)
+        if payload.priority is not None and priority is None:
+            reasons[TaskField.PRIORITY] = TaskFieldIssueReason.OPTION_MISSING
         if priority is not None:
             data["priority"] = priority
         work_type = await self._known_work_type(payload.project_id, payload.work_type)
+        if payload.work_type is not None and work_type is None:
+            reasons[TaskField.WORK_TYPE] = TaskFieldIssueReason.OPTION_MISSING
         if work_type is not None:
             data["type"] = work_type
         issue = await self._transport.create_issue(data)
-        if payload.state is not None and await self._move_to_state(issue, payload.state):
+        moved = payload.state is not None and await self._move_to_state(issue, payload.state)
+        if payload.state is not None and not moved:
+            reasons[TaskField.STATE] = TaskFieldIssueReason.TRANSITION_UNAVAILABLE
+        if moved:
             issue = await self._transport.get_issue(str(issue.id))
-        return build_task_write_result(self._mapper.to_task(issue), payload)
+        return build_task_write_result(
+            self._mapper.to_task(issue),
+            payload,
+            reasons=reasons,
+        )
 
     async def update_task(self, task_id: str, payload: UpdateTaskInput) -> TaskWriteResult:
         issue = await self._transport.get_issue(task_id)
         project_id = str(getattr(getattr(issue, "queue", None), "key", "") or "")
         data: dict[str, Any] = {}
+        reasons: dict[TaskField, TaskFieldIssueReason] = {}
         if payload.provides("title") and payload.title is not None:
             data["summary"] = payload.title
         if payload.provides("description"):
@@ -171,18 +192,28 @@ class YandexTrackerClient(BaseTaskTrackerAdapter):
             data["deadline"] = _date_text(payload.due_date)
         if payload.provides("priority") and payload.priority is not None:
             priority = await self._known_priority(payload.priority)
+            if priority is None:
+                reasons[TaskField.PRIORITY] = TaskFieldIssueReason.OPTION_MISSING
             if priority is not None:
                 data["priority"] = priority
         if payload.provides("work_type") and payload.work_type is not None:
             work_type = await self._known_work_type(project_id, payload.work_type)
+            if work_type is None:
+                reasons[TaskField.WORK_TYPE] = TaskFieldIssueReason.OPTION_MISSING
             if work_type is not None:
                 data["type"] = work_type
         if data:
             await self._transport.update_issue(issue, data)
         moved = payload.state is not None and await self._move_to_state(issue, payload.state)
+        if payload.state is not None and not moved:
+            reasons[TaskField.STATE] = TaskFieldIssueReason.TRANSITION_UNAVAILABLE
         if data or moved:
             issue = await self._transport.get_issue(task_id)
-        return build_task_write_result(self._mapper.to_task(issue), payload)
+        return build_task_write_result(
+            self._mapper.to_task(issue),
+            payload,
+            reasons=reasons,
+        )
 
     async def delete_task(self, task_id: str) -> None:
         raise ProviderCapabilityError(
@@ -240,10 +271,7 @@ class YandexTrackerClient(BaseTaskTrackerAdapter):
     async def _load_priority_keys(self) -> set[str]:
         if self._priority_keys is not None:
             return self._priority_keys
-        try:
-            priorities = await self._transport.list_priorities()
-        except ProviderError:
-            return set()
+        priorities = await self._transport.list_priorities()
         self._priority_keys = {key.casefold() for item in priorities if (key := _record_key(item))}
         return self._priority_keys
 
@@ -251,10 +279,7 @@ class YandexTrackerClient(BaseTaskTrackerAdapter):
         cached = self._issue_type_keys.get(project_id)
         if cached is not None:
             return cached
-        try:
-            issue_types = await self._transport.list_queue_issue_types(project_id)
-        except ProviderError:
-            return set()
+        issue_types = await self._transport.list_queue_issue_types(project_id)
         keys = {key.casefold() for item in issue_types if (key := _record_key(item))}
         self._issue_type_keys[project_id] = keys
         return keys

@@ -11,6 +11,18 @@ mentioned in `0.3.0` was removed in `0.4.0`.
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-03
+
+### Added
+- `TaskWriteResult.field_issues` adds structured `(field, reason)` diagnostics while preserving `ignored_fields`. Reasons cover `field_not_found`, `option_missing`, `unsupported`, `transition_unavailable`, and an explicit `not_applied` fallback.
+
+### Fixed
+- GitHub issue-field writes now verify the returned field values from the write endpoint instead of discarding them and potentially reporting an applied priority as ignored when the subsequent issue payload is stale.
+- GitHub API errors include `X-Accepted-GitHub-Permissions` when GitHub supplies it, making fine-grained token failures actionable.
+- Forbidden GitHub field-catalog reads no longer masquerade as an empty catalog. The original `GitHubForbiddenError` and provider diagnostics propagate; a genuine 404 still maps to an empty catalog.
+- Jira/Yandex metadata transport errors no longer degrade silently into an empty priority/work-type mapping.
+- Documented the separate organization `Issue Fields: read` permission needed for field catalog discovery.
+
 ## [0.5.0] - 2026-12-02
 
 ### Breaking

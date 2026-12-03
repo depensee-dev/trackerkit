@@ -5,7 +5,13 @@ from urllib.parse import urlparse
 
 from trackerkit.contracts.auth import GitHubAuthConfig
 from trackerkit.contracts.config import ConnectionOptions, ExecutionOptions, ProviderOptions
-from trackerkit.domain.enums import Capability, Provider, RelationType
+from trackerkit.domain.enums import (
+    Capability,
+    Provider,
+    RelationType,
+    TaskField,
+    TaskFieldIssueReason,
+)
 from trackerkit.domain.errors import ConfigurationError, ProviderCapabilityError, ProviderError
 from trackerkit.domain.models import (
     Comment,
@@ -205,10 +211,16 @@ class GitHubClient(BaseTaskTrackerAdapter):
                 number,
                 {"state": "closed"},
             )
-        if await self._write_issue_fields(repository, number, catalog, payload):
+        field_values = await self._write_issue_fields(repository, number, catalog, payload)
+        if field_values is not None:
             issue = await self._transport.get_issue(repository, number)
+            issue = {**issue, "issue_field_values": field_values}
         issue = await self._with_field_values(repository, number, issue)
-        return build_task_write_result(self._mapper.to_task(issue, repository), payload)
+        return build_task_write_result(
+            self._mapper.to_task(issue, repository),
+            payload,
+            reasons=self._metadata_issue_reasons(catalog, payload),
+        )
 
     async def update_task(self, task_id: str, payload: UpdateTaskInput) -> TaskWriteResult:
         handle = GitHubTaskHandle.parse(task_id)
@@ -237,10 +249,18 @@ class GitHubClient(BaseTaskTrackerAdapter):
                 handle.issue_number,
                 data,
             )
-        if await self._write_issue_fields(repository, handle.issue_number, catalog, payload):
+        field_values = await self._write_issue_fields(
+            repository, handle.issue_number, catalog, payload
+        )
+        if field_values is not None:
             issue = await self._transport.get_issue(repository, handle.issue_number)
+            issue = {**issue, "issue_field_values": field_values}
         issue = await self._with_field_values(repository, handle.issue_number, issue)
-        return build_task_write_result(self._mapper.to_task(issue, repository), payload)
+        return build_task_write_result(
+            self._mapper.to_task(issue, repository),
+            payload,
+            reasons=self._metadata_issue_reasons(catalog, payload),
+        )
 
     async def delete_task(self, task_id: str) -> None:
         handle = GitHubTaskHandle.parse(task_id)
@@ -307,13 +327,35 @@ class GitHubClient(BaseTaskTrackerAdapter):
         self._catalog_cache[repository_id] = catalog
         return catalog
 
+    @staticmethod
+    def _metadata_issue_reasons(
+        catalog: GitHubIssueCatalog,
+        payload: CreateTaskInput | UpdateTaskInput,
+    ) -> dict[TaskField, TaskFieldIssueReason]:
+        reasons: dict[TaskField, TaskFieldIssueReason] = {}
+        if _metadata_field_requested(payload, "priority"):
+            if catalog.priority is None:
+                reasons[TaskField.PRIORITY] = TaskFieldIssueReason.FIELD_NOT_FOUND
+            elif payload.priority is not None and catalog.priority_option(payload.priority) is None:
+                reasons[TaskField.PRIORITY] = TaskFieldIssueReason.OPTION_MISSING
+        if _metadata_field_requested(payload, "start_date") and catalog.start_date is None:
+            reasons[TaskField.START_DATE] = TaskFieldIssueReason.FIELD_NOT_FOUND
+        if _metadata_field_requested(payload, "due_date") and catalog.due_date is None:
+            reasons[TaskField.DUE_DATE] = TaskFieldIssueReason.FIELD_NOT_FOUND
+        if _metadata_field_requested(payload, "work_type") and (
+            (payload.work_type is not None and catalog.type_name(payload.work_type) is None)
+            or (payload.work_type is None and not catalog.type_names)
+        ):
+            reasons[TaskField.WORK_TYPE] = TaskFieldIssueReason.FIELD_NOT_FOUND
+        return reasons
+
     async def _write_issue_fields(
         self,
         repository: dict[str, Any],
         issue_number: int,
         catalog: GitHubIssueCatalog,
         payload: CreateTaskInput | UpdateTaskInput,
-    ) -> bool:
+    ) -> list[dict[str, Any]] | None:
         values: list[dict[str, Any]] = []
         clears: list[int] = []
         self._collect_field(
@@ -340,14 +382,16 @@ class GitHubClient(BaseTaskTrackerAdapter):
             catalog.due_date.id if catalog.due_date else None,
             _date_text(payload.due_date),
         )
-        changed = False
+        updated_values: list[dict[str, Any]] | None = None
         if values:
-            await self._transport.add_issue_field_values(repository, issue_number, values)
-            changed = True
+            updated_values = await self._transport.add_issue_field_values(
+                repository, issue_number, values
+            )
         for field_id in clears:
             await self._transport.delete_issue_field_value(repository, issue_number, field_id)
-            changed = True
-        return changed
+        if clears:
+            updated_values = await self._transport.list_issue_field_values(repository, issue_number)
+        return updated_values
 
     @staticmethod
     def _collect_field(
@@ -551,9 +595,16 @@ _METADATA_FIELDS = ("priority", "work_type", "start_date", "due_date")
 
 
 def _metadata_requested(payload: CreateTaskInput | UpdateTaskInput) -> bool:
+    return any(_metadata_field_requested(payload, name) for name in _METADATA_FIELDS)
+
+
+def _metadata_field_requested(
+    payload: CreateTaskInput | UpdateTaskInput,
+    field_name: str,
+) -> bool:
     if isinstance(payload, UpdateTaskInput):
-        return any(payload.provides(name) for name in _METADATA_FIELDS)
-    return any(getattr(payload, name) is not None for name in _METADATA_FIELDS)
+        return payload.provides(field_name)
+    return getattr(payload, field_name) is not None
 
 
 def _date_text(value: datetime | None) -> str | None:

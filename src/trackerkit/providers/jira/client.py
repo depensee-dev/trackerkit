@@ -6,11 +6,13 @@ from trackerkit.domain.enums import (
     Capability,
     Provider,
     RelationType,
+    TaskField,
+    TaskFieldIssueReason,
     TaskPriority,
     TaskState,
     TaskWorkType,
 )
-from trackerkit.domain.errors import ConfigurationError, ProviderCapabilityError, ProviderError
+from trackerkit.domain.errors import ConfigurationError, ProviderCapabilityError
 from trackerkit.domain.models import (
     Comment,
     ConnectionDiagnostic,
@@ -122,6 +124,11 @@ class JiraClient(BaseTaskTrackerAdapter):
         if payload.project_id is None:
             raise ProviderCapabilityError("Jira task creation requires project_id.")
         issue_type = await self._issue_type_name(payload.project_id, payload.work_type)
+        reasons: dict[TaskField, TaskFieldIssueReason] = {}
+        if payload.work_type is not None and issue_type is None:
+            reasons[TaskField.WORK_TYPE] = TaskFieldIssueReason.OPTION_MISSING
+        if payload.start_date is not None:
+            reasons[TaskField.START_DATE] = TaskFieldIssueReason.UNSUPPORTED
         fields: dict[str, Any] = {
             "project": payload.project_id,
             "issuetype": {"name": issue_type or "Task"},
@@ -134,16 +141,27 @@ class JiraClient(BaseTaskTrackerAdapter):
         if payload.due_date is not None:
             fields["duedate"] = payload.due_date.date().isoformat()
         priority = await self._priority_field(payload.priority)
+        if payload.priority is not None and priority is None:
+            reasons[TaskField.PRIORITY] = TaskFieldIssueReason.OPTION_MISSING
         if priority is not None:
             fields["priority"] = priority
         issue = await self._transport.create_issue(fields)
-        await self._apply_state(issue, payload.status_id, payload.state)
+        state_applied = await self._apply_state(issue, payload.status_id, payload.state)
+        if payload.state is not None and not state_applied:
+            reasons[TaskField.STATE] = TaskFieldIssueReason.TRANSITION_UNAVAILABLE
         refreshed = await self._transport.get_issue(issue.key, self._queries.task_fields)
-        return build_task_write_result(self._mapper.to_task(refreshed), payload)
+        return build_task_write_result(
+            self._mapper.to_task(refreshed),
+            payload,
+            reasons=reasons,
+        )
 
     async def update_task(self, task_id: str, payload: UpdateTaskInput) -> TaskWriteResult:
         issue = await self._transport.get_issue(task_id, self._queries.task_fields)
         fields: dict[str, Any] = {}
+        reasons: dict[TaskField, TaskFieldIssueReason] = {}
+        if payload.provides("start_date"):
+            reasons[TaskField.START_DATE] = TaskFieldIssueReason.UNSUPPORTED
         if payload.provides("title") and payload.title is not None:
             fields["summary"] = payload.title
         if payload.provides("description"):
@@ -158,12 +176,16 @@ class JiraClient(BaseTaskTrackerAdapter):
             )
         if payload.provides("priority") and payload.priority is not None:
             priority = await self._priority_field(payload.priority)
+            if priority is None:
+                reasons[TaskField.PRIORITY] = TaskFieldIssueReason.OPTION_MISSING
             if priority is not None:
                 fields["priority"] = priority
         if payload.provides("work_type") and payload.work_type is not None:
             project = getattr(issue.fields, "project", None)
             project_id = str(getattr(project, "id", "") or "")
             issue_type = await self._issue_type_name(project_id, payload.work_type)
+            if issue_type is None:
+                reasons[TaskField.WORK_TYPE] = TaskFieldIssueReason.OPTION_MISSING
             if issue_type is not None:
                 fields["issuetype"] = {"name": issue_type}
         if fields:
@@ -172,9 +194,11 @@ class JiraClient(BaseTaskTrackerAdapter):
             # we only changed fields.
             await self._transport.update_issue_fields(issue, fields)
         changed_state = await self._apply_state(issue, payload.status_id, payload.state)
+        if payload.state is not None and not changed_state:
+            reasons[TaskField.STATE] = TaskFieldIssueReason.TRANSITION_UNAVAILABLE
         if changed_state:
             issue = await self._transport.get_issue(task_id, self._queries.task_fields)
-        return build_task_write_result(self._mapper.to_task(issue), payload)
+        return build_task_write_result(self._mapper.to_task(issue), payload, reasons=reasons)
 
     async def list_comments(self, task_id: str) -> list[Comment]:
         comments = await self._transport.list_comments(task_id)
@@ -225,10 +249,7 @@ class JiraClient(BaseTaskTrackerAdapter):
     async def _load_priority_names(self) -> dict[str, str]:
         if self._priority_names is not None:
             return self._priority_names
-        try:
-            priorities = await self._transport.list_priorities()
-        except ProviderError:
-            return {}
+        priorities = await self._transport.list_priorities()
         self._priority_names = {
             str(getattr(item, "name", "")).casefold(): str(getattr(item, "name", ""))
             for item in priorities
@@ -240,10 +261,7 @@ class JiraClient(BaseTaskTrackerAdapter):
         cached = self._issue_type_names.get(project_id)
         if cached is not None:
             return cached
-        try:
-            issue_types = await self._transport.list_project_issue_types(project_id)
-        except ProviderError:
-            return {}
+        issue_types = await self._transport.list_project_issue_types(project_id)
         names = {
             str(getattr(item, "name", "")).casefold(): str(getattr(item, "name", ""))
             for item in issue_types

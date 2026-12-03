@@ -10,11 +10,7 @@ from trackerkit.contracts.config import ConnectionOptions, ExecutionOptions
 from trackerkit.domain.enums import Provider
 from trackerkit.domain.errors import ProviderError, get_error_kind
 from trackerkit.domain.models import ConnectionDiagnostic
-from trackerkit.providers.github.errors import (
-    GitHubForbiddenError,
-    GitHubNotFoundError,
-    raise_github_error,
-)
+from trackerkit.providers.github.errors import GitHubNotFoundError, raise_github_error
 
 
 class GitHubTransport:
@@ -423,7 +419,7 @@ class GitHubTransport:
         # https://docs.github.com/en/rest/repos/issue-types
         try:
             return await self._paginated(f"{self._repository_path(repository)}/issue-types")
-        except (GitHubNotFoundError, GitHubForbiddenError):
+        except GitHubNotFoundError:
             return await self._list_owner_catalog(repository, "issue-types")
 
     async def list_issue_fields(self, repository: dict[str, Any]) -> list[dict[str, Any]]:
@@ -446,14 +442,14 @@ class GitHubTransport:
         else:
             try:
                 user = await self.get_current_user()
-            except (GitHubNotFoundError, GitHubForbiddenError):
+            except GitHubNotFoundError:
                 return []
             if str(user.get("login") or "").casefold() != login.casefold():
                 return []
             path = f"/user/{name}"
         try:
             return await self._paginated(path)
-        except (GitHubNotFoundError, GitHubForbiddenError):
+        except GitHubNotFoundError:
             return []
 
     async def add_issue_field_values(
@@ -461,12 +457,16 @@ class GitHubTransport:
         repository: dict[str, Any],
         issue_number: int,
         values: list[dict[str, Any]],
-    ) -> None:
-        await self._request(
+    ) -> list[dict[str, Any]]:
+        response = await self._request(
             "POST",
             f"{self._repository_path(repository)}/issues/{issue_number}/issue-field-values",
             json_body={"issue_field_values": values},
         )
+        payload = response.json()
+        if not isinstance(payload, list):
+            raise ProviderError("GitHub issue field write returned an unexpected response.")
+        return payload
 
     async def delete_issue_field_value(
         self,

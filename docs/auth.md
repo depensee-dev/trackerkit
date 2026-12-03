@@ -142,11 +142,13 @@ client = TrackerClient(
 
 Use a personal access token or a GitHub/OAuth App **user** access token. GitHub App installation tokens are not supported by the current `/user`, `/user/orgs`, and `/user/repos` discovery flow.
 
-For read-only issue access, grant repository `Issues: read` and `Metadata: read`. Creating and updating issues, comments, and relations requires `Issues: write`.
+For read-only issue access, grant repository `Issues: read` and `Metadata: read`. Creating and updating issues, comments, and relations requires `Issues: write`. Writing issue-field values through `/repos/.../issues/.../issue-field-values` also uses repository `Issues: write`. For an organization-owned repository, discovering the priority/date field catalog through `/orgs/{org}/issue-fields` separately requires organization `Issue Fields: read`; organization ownership alone does not imply it. Repository access must include the target repository, and organization approval/SSO requirements still apply.
 
 Permanent `delete_task()` has a separate permission boundary. In a personal-account repository, only the account owner can delete issues. In an organization repository, the account needs admin/owner permission and the organization must allow issue deletion. `Issues: write` alone is therefore not a guarantee that `delete_task()` will succeed.
 
 The token must also include the target repository and, where applicable, be authorized for organization SSO. GitHub Enterprise compatibility must be checked separately when using a custom `base_url`.
+
+A forbidden issue-field catalog response is not treated as an empty catalog. It raises `GitHubForbiddenError` with GitHub's message and `X-Accepted-GitHub-Permissions` when present. A genuine 404 still means that the optional catalog endpoint is unavailable.
 
 ## Provider options
 

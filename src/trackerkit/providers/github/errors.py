@@ -24,6 +24,9 @@ def raise_github_error(response: httpx.Response, method: str, path: str) -> None
     message = payload.get("message") if isinstance(payload, dict) else None
     detail = message or response.text[:500] or "GitHub API request failed."
     error_message = f"GitHub API {method} {path} returned {response.status_code}: {detail}"
+    accepted_permissions = response.headers.get("x-accepted-github-permissions")
+    if accepted_permissions:
+        error_message = f"{error_message}; accepted permissions: {accepted_permissions}"
     is_rate_limit = False
     if response.status_code in {403, 429}:
         retry_after = response.headers.get("retry-after")

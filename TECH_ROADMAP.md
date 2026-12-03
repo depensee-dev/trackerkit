@@ -2,7 +2,7 @@
 
 Engineering debt and verification plan for `trackerkit`. Product priorities live in [ROADMAP.md](ROADMAP.md).
 
-**Re-verified against 0.5.0 on 2026-12-02.**
+**Re-verified against 0.5.1 on 2026-12-03.**
 
 ## Status legend
 
@@ -85,6 +85,9 @@ Files: `providers/jira/config.py`, `search.py`, `transport.py`, corresponding te
 
 - [x] `TaskCount` distinguishes exact and approximate counts.
 - [x] `TaskWriteResult.ignored_fields` reports explicitly requested but unapplied fields.
+- [x] `TaskWriteResult.field_issues` adds structured reasons without changing the existing tuple.
+- [x] GitHub catalog 403 errors propagate with provider diagnostics; 404 remains an empty catalog.
+- [x] Jira/Yandex metadata failures propagate instead of masquerading as missing priority/type options.
 - [x] `RelationBatch` deduplicates edges and exposes per-task normalized failures.
 - [x] `TaskQuery.limit` works for all built-in providers.
 

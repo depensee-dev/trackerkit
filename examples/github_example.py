@@ -114,7 +114,10 @@ async def main() -> None:
                 created_tasks.append(task)
                 print(task)
                 if result.ignored_fields:
-                    print(f"Fields not applied by GitHub: {result.ignored_fields}")
+                    print(
+                        f"Fields not applied by GitHub: {result.ignored_fields}; "
+                        f"details: {result.field_issues}"
+                    )
 
             created_tasks[0] = await client.get_task(created_tasks[0].id)
             print("github: root task fields")
@@ -134,7 +137,10 @@ async def main() -> None:
                 update["assignee_id"] = created_tasks[0].reporter.id
             result = await client.update_task(created_tasks[0].id, UpdateTaskInput(**update))
             if result.ignored_fields:
-                print(f"Fields not applied by GitHub: {result.ignored_fields}")
+                print(
+                    f"Fields not applied by GitHub: {result.ignored_fields}; "
+                    f"details: {result.field_issues}"
+                )
             created_tasks[0] = await client.get_task(created_tasks[0].id)
             print("github: root task fields after update")
             print(created_tasks[0])

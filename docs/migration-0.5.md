@@ -2,6 +2,18 @@
 
 Version 0.5.0 intentionally changes client construction and several result types. It does not change canonical task/relation ID formats, relation direction, core enum values, or the read shapes of `Task`, `Project`, and `Relation`.
 
+## Additive diagnostics in 0.5.1
+
+Version 0.5.1 keeps the 0.5.0 result contracts and adds `TaskWriteResult.field_issues`:
+
+```python
+result = await client.update_task(task_id, payload)
+for issue in result.field_issues:
+    print(issue.field, issue.reason)
+```
+
+Each issue identifies a `TaskField` and a reason: `field_not_found`, `option_missing`, `unsupported`, `transition_unavailable`, or `not_applied`. The existing `ignored_fields` tuple is unchanged. A forbidden GitHub field-catalog read now raises the normalized provider error instead of being returned as an empty catalog.
+
 ## Constructor
 
 Before:

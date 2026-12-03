@@ -1,6 +1,11 @@
 from datetime import UTC, datetime
 
-from trackerkit.domain.enums import TaskField, TaskPriority, TaskState
+from trackerkit.domain.enums import (
+    TaskField,
+    TaskFieldIssueReason,
+    TaskPriority,
+    TaskState,
+)
 from trackerkit.domain.models import Status, Task, UpdateTaskInput, User
 from trackerkit.domain.task_write import build_task_write_result
 
@@ -41,3 +46,21 @@ def test_update_result_ignores_unprovided_fields() -> None:
     result = build_task_write_result(task, UpdateTaskInput(title="Old"))
 
     assert result.ignored_fields == ()
+
+
+def test_field_issue_reason_is_structured_and_defaults_to_not_applied() -> None:
+    task = Task(id="T-1", title="Demo", priority=TaskPriority.HIGH)
+
+    result = build_task_write_result(
+        task,
+        UpdateTaskInput(priority=TaskPriority.LOW),
+        reasons={TaskField.PRIORITY: TaskFieldIssueReason.OPTION_MISSING},
+    )
+
+    assert result.ignored_fields == (TaskField.PRIORITY,)
+    assert [(issue.field, issue.reason) for issue in result.field_issues] == [
+        (TaskField.PRIORITY, TaskFieldIssueReason.OPTION_MISSING)
+    ]
+
+    fallback = build_task_write_result(task, UpdateTaskInput(priority=TaskPriority.LOW))
+    assert fallback.field_issues[0].reason is TaskFieldIssueReason.NOT_APPLIED

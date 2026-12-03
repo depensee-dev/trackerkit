@@ -1,13 +1,16 @@
+from collections.abc import Mapping
 from datetime import datetime
 
-from trackerkit.domain.enums import TaskField
+from trackerkit.domain.enums import TaskField, TaskFieldIssueReason
 from trackerkit.domain.models import CreateTaskInput, Task, UpdateTaskInput
-from trackerkit.domain.results import TaskWriteResult
+from trackerkit.domain.results import TaskFieldIssue, TaskWriteResult
 
 
 def build_task_write_result(
     task: Task,
     payload: CreateTaskInput | UpdateTaskInput,
+    *,
+    reasons: Mapping[TaskField, TaskFieldIssueReason] | None = None,
 ) -> TaskWriteResult:
     ignored: list[TaskField] = []
 
@@ -52,7 +55,19 @@ def build_task_write_result(
         TaskField.DUE_DATE,
         _dates_match(task.due_date, payload.due_date),
     )
-    return TaskWriteResult(task=task, ignored_fields=tuple(ignored))
+    resolved_reasons = reasons or {}
+    field_issues = tuple(
+        TaskFieldIssue(
+            field=field,
+            reason=resolved_reasons.get(field, TaskFieldIssueReason.NOT_APPLIED),
+        )
+        for field in ignored
+    )
+    return TaskWriteResult(
+        task=task,
+        ignored_fields=tuple(ignored),
+        field_issues=field_issues,
+    )
 
 
 def _provides(payload: CreateTaskInput | UpdateTaskInput, field: str) -> bool:

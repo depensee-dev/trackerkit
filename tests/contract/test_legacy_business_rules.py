@@ -1,10 +1,18 @@
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock
 
 import pytest
 
 from tests.conftest import FakeAttr
 from trackerkit.contracts.auth import JiraAuthConfig, YandexTrackerAuthConfig
-from trackerkit.domain.enums import Provider, RelationType
+from trackerkit.domain.enums import (
+    Provider,
+    RelationType,
+    TaskField,
+    TaskFieldIssueReason,
+    TaskPriority,
+    TaskWorkType,
+)
 from trackerkit.domain.models import (
     ConnectionDiagnostic,
     CreateRelationInput,
@@ -241,3 +249,57 @@ async def test_yandex_blocks_direction_matches_legacy_contract() -> None:
         "10002",
     )
     transport.delete_issue_link.assert_awaited_once_with("10001", "link-1")
+
+
+@pytest.mark.asyncio
+async def test_jira_field_issues_explain_unsupported_and_missing_options() -> None:
+    client, transport = _jira_client()
+    issue = _jira_issue()
+    transport.create_issue.return_value = issue
+    transport.get_issue.return_value = issue
+    transport.list_priorities.return_value = []
+    transport.list_project_issue_types.return_value = []
+
+    result = await client.create_task(
+        CreateTaskInput(
+            title="Demo issue",
+            project_id="proj-1",
+            priority=TaskPriority.HIGH,
+            work_type=TaskWorkType.BUG,
+            start_date=datetime(2026, 1, 1, tzinfo=UTC),
+        )
+    )
+
+    assert result.ignored_fields == (
+        TaskField.PRIORITY,
+        TaskField.WORK_TYPE,
+        TaskField.START_DATE,
+    )
+    assert [(issue.field, issue.reason) for issue in result.field_issues] == [
+        (TaskField.PRIORITY, TaskFieldIssueReason.OPTION_MISSING),
+        (TaskField.WORK_TYPE, TaskFieldIssueReason.OPTION_MISSING),
+        (TaskField.START_DATE, TaskFieldIssueReason.UNSUPPORTED),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_yandex_field_issues_explain_missing_priority_and_type() -> None:
+    client, transport = _yandex_client()
+    transport.create_issue.return_value = _yandex_issue()
+    transport.list_priorities.return_value = []
+    transport.list_queue_issue_types.return_value = []
+
+    result = await client.create_task(
+        CreateTaskInput(
+            title="Demo issue",
+            project_id="QUEUE",
+            priority=TaskPriority.HIGH,
+            work_type=TaskWorkType.BUG,
+        )
+    )
+
+    assert result.ignored_fields == (TaskField.PRIORITY, TaskField.WORK_TYPE)
+    assert [(issue.field, issue.reason) for issue in result.field_issues] == [
+        (TaskField.PRIORITY, TaskFieldIssueReason.OPTION_MISSING),
+        (TaskField.WORK_TYPE, TaskFieldIssueReason.OPTION_MISSING),
+    ]

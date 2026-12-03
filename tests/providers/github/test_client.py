@@ -4,7 +4,14 @@ from unittest.mock import AsyncMock
 import pytest
 
 from trackerkit.contracts.auth import GitHubAuthConfig
-from trackerkit.domain.enums import RelationType, TaskField, TaskPriority, TaskState, TaskWorkType
+from trackerkit.domain.enums import (
+    RelationType,
+    TaskField,
+    TaskFieldIssueReason,
+    TaskPriority,
+    TaskState,
+    TaskWorkType,
+)
 from trackerkit.domain.errors import ProviderCapabilityError, ProviderError
 from trackerkit.domain.models import (
     CreateCommentInput,
@@ -17,6 +24,7 @@ from trackerkit.domain.models import (
 )
 from trackerkit.domain.results import TaskCount
 from trackerkit.providers.github.client import GitHubClient
+from trackerkit.providers.github.errors import GitHubForbiddenError
 from trackerkit.providers.github.identifiers import GitHubTaskHandle
 
 
@@ -155,6 +163,9 @@ async def test_create_task_leaves_due_date_unset_when_the_field_is_missing() -> 
     )
     assert result.task.due_date is None
     assert result.ignored_fields == (TaskField.DUE_DATE,)
+    assert [(issue.field, issue.reason) for issue in result.field_issues] == [
+        (TaskField.DUE_DATE, TaskFieldIssueReason.FIELD_NOT_FOUND)
+    ]
     client._transport.create_issue.assert_awaited_once()
     client._transport.add_issue_field_values.assert_not_awaited()
 
@@ -173,17 +184,19 @@ async def test_create_task_writes_type_and_priority_when_the_repository_has_them
             "options": [{"name": "High"}],
         }
     ]
+    updated_fields = [
+        {
+            "issue_field_name": "Priority",
+            "data_type": "single_select",
+            "single_select_option": {"name": "High"},
+        }
+    ]
+    client._transport.add_issue_field_values.return_value = updated_fields
     client._transport.create_issue.return_value = created
     client._transport.get_issue.return_value = {
         **created,
         "type": {"name": "Bug"},
-        "issue_field_values": [
-            {
-                "issue_field_name": "Priority",
-                "data_type": "single_select",
-                "single_select_option": {"name": "High"},
-            }
-        ],
+        "issue_field_values": [],
     }
     result = await client.create_task(
         CreateTaskInput(
@@ -206,6 +219,42 @@ async def test_create_task_writes_type_and_priority_when_the_repository_has_them
         42,
         [{"field_id": 7, "value": "High"}],
     )
+
+
+@pytest.mark.asyncio
+async def test_update_priority_uses_write_response_instead_of_stale_issue_payload() -> None:
+    repository = _repository()
+    stale_fields = [
+        {
+            "issue_field_name": "Priority",
+            "data_type": "single_select",
+            "single_select_option": {"name": "Medium"},
+        }
+    ]
+    issue = {**_issue(repository=repository), "issue_field_values": stale_fields}
+    client = _client([repository])
+    client._transport.get_issue.return_value = issue
+    client._transport.list_issue_types.return_value = []
+    client._transport.list_issue_fields.return_value = [
+        {
+            "id": 7,
+            "name": "Priority",
+            "data_type": "single_select",
+            "options": [{"name": "Low"}, {"name": "Medium"}, {"name": "High"}],
+        }
+    ]
+    client._transport.add_issue_field_values.return_value = [
+        {
+            "issue_field_name": "Priority",
+            "data_type": "single_select",
+            "single_select_option": {"name": "High"},
+        }
+    ]
+
+    result = await client.update_task(_task_id(), UpdateTaskInput(priority=TaskPriority.HIGH))
+
+    assert result.task.priority is TaskPriority.HIGH
+    assert result.ignored_fields == ()
 
 
 @pytest.mark.asyncio
@@ -355,3 +404,23 @@ async def test_close_closes_transport() -> None:
     client = _client()
     await client.close()
     client._transport.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_catalog_permission_error_stops_task_write() -> None:
+    client = _client()
+    client._transport.list_issue_types.return_value = []
+    client._transport.list_issue_fields.side_effect = GitHubForbiddenError(
+        "403: Resource not accessible by personal access token; accepted permissions: issue_fields=read"
+    )
+
+    with pytest.raises(GitHubForbiddenError, match="issue_fields=read"):
+        await client.create_task(
+            CreateTaskInput(
+                title="Demo",
+                project_id="501",
+                priority=TaskPriority.HIGH,
+            )
+        )
+
+    client._transport.create_issue.assert_not_awaited()
