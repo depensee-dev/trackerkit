@@ -148,6 +148,25 @@ Permanent `delete_task()` has a separate permission boundary. In a personal-acco
 
 The token must also include the target repository and, where applicable, be authorized for organization SSO. GitHub Enterprise compatibility must be checked separately when using a custom `base_url`.
 
+### Required fine-grained PAT setup for an organization repository
+
+Use a **fine-grained personal access token**, not a classic PAT. Select the organization as the resource owner and configure **Repository access → Only select repositories** with every repository the integration must use. **Public Repositories (read-only)** is not sufficient: it leaves the Repository permissions section empty and every issue write returns 403.
+
+| Setting | Required value | Why |
+| --- | --- | --- |
+| Repository `Issues` | **Read and write** | Create/edit issues, comments, relations and issue-field values such as priority and dates |
+| Repository `Metadata` | **Read** | Repository discovery and basic reads |
+| Organization `Issue Fields` | **Read** | Read priority/date field IDs and option names through `/orgs/{org}/issue-fields` |
+| Organization `Issue Types` | **Read** | Read the native issue type catalog used for `work_type` mapping |
+
+Organization `Issue Fields: write` is **not** required: the integration reads the catalog but writes values on repository issues through repository `Issues: write`.
+
+The token owner must also have push access to each target repository. If the organization requires fine-grained PAT approval, the token must be active/approved for that organization, and SSO authorization must be granted when the organization enforces it. Organization permissions alone never grant repository issue writes.
+
+For permanent `delete_task()`, the organization setting **Allow repository administrators to delete issues for this organization** must allow the intended role. In a personal-account repository only the account owner can delete issues; in an organization repository the account needs admin/owner permission and organization issue deletion enabled. These restrictions are separate from the token permissions above.
+
+Official permission references: [repository issue field values](https://docs.github.com/en/rest/issues/issue-field-values), [organization issue fields](https://docs.github.com/en/rest/orgs/issue-fields), and [organization issue types](https://docs.github.com/en/rest/orgs/issue-types). GitHub's `X-Accepted-GitHub-Permissions` response header is included in `trackerkit` errors when present and is the first thing to check on a 403.
+
 A forbidden issue-field catalog response is not treated as an empty catalog. It raises `GitHubForbiddenError` with GitHub's message and `X-Accepted-GitHub-Permissions` when present. A genuine 404 still means that the optional catalog endpoint is unavailable.
 
 ## Provider options

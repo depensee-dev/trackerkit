@@ -255,6 +255,7 @@ async def test_update_priority_uses_write_response_instead_of_stale_issue_payloa
 
     assert result.task.priority is TaskPriority.HIGH
     assert result.ignored_fields == ()
+    assert client._transport.get_issue.await_count == 1
 
 
 @pytest.mark.asyncio
@@ -424,3 +425,34 @@ async def test_catalog_permission_error_stops_task_write() -> None:
         )
 
     client._transport.create_issue.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_metadata_only_update_skips_both_redundant_reads() -> None:
+    repository = _repository()
+    client = _client([repository])
+    client._transport.get_issue.return_value = _issue(repository=repository)
+    client._transport.list_issue_types.return_value = []
+    client._transport.list_issue_fields.return_value = [
+        {
+            "id": 7,
+            "name": "Priority",
+            "data_type": "single_select",
+            "options": [{"name": "High"}],
+        }
+    ]
+    client._transport.add_issue_field_values.return_value = [
+        {
+            "issue_field_name": "Priority",
+            "data_type": "single_select",
+            "single_select_option": {"name": "High"},
+        }
+    ]
+
+    result = await client.update_task(_task_id(), UpdateTaskInput(priority=TaskPriority.HIGH))
+
+    assert result.task.priority is TaskPriority.HIGH
+    assert result.ignored_fields == ()
+    assert client._transport.get_issue.await_count == 1
+    client._transport.list_issue_field_values.assert_not_awaited()
+    client._transport.update_issue.assert_not_awaited()

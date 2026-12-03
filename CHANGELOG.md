@@ -11,6 +11,9 @@ mentioned in `0.3.0` was removed in `0.4.0`.
 
 ## [Unreleased]
 
+### Fixed
+- GitHub metadata-only task updates now use the issue payload already read plus `issue_field_values` returned by the write endpoint. They no longer repeat `GET issue` or preload field values that the POST response replaces. Main-issue payload updates retain the required readback.
+
 ## [0.5.1] - 2026-12-03
 
 ### Added

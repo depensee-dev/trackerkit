@@ -125,6 +125,7 @@ Jira reads `priority.name` and `issuetype.name`. Yandex reads stable object keys
 - `delete_task()` uses the GraphQL `deleteIssue` mutation and the issue `node_id`. Personal repositories allow deletion only for the account owner; organization repositories require an admin/owner account and issue deletion enabled for the organization. See [GitHub issue deletion rules](https://docs.github.com/en/issues/tracking-your-work-with-issues/administering-issues/deleting-an-issue).
 - Updating `assignee_id` replaces the assignee set with zero or one login, consistent with the canonical single-assignee model.
 - Multiple provider assignees collapse to the first on read.
+- A metadata-only update uses the already-read issue plus `issue_field_values` returned by the write endpoint. It does not repeat `GET issue` or preload values replaced by that response. Updates to the main issue payload retain the required readback, and a missing write response still falls back to reading current field values.
 
 ## Provider mapping
 

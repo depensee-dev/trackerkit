@@ -149,12 +149,19 @@ class GitHubClient(BaseTaskTrackerAdapter):
         repository = await self._repository_for_issue(issue, default_repository)
         return self._mapper.task_id(issue, repository)
 
-    async def _read_issue(self, handle: GitHubTaskHandle) -> tuple[dict[str, Any], dict[str, Any]]:
+    async def _read_issue(
+        self,
+        handle: GitHubTaskHandle,
+        *,
+        include_field_values: bool = True,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
         repository = await self._get_repository(str(handle.repository_id))
         issue = await self._transport.get_issue(repository, handle.issue_number)
         if int(issue.get("id", 0)) != handle.issue_id:
             raise ProviderError("GitHub task id does not match the issue returned by the API.")
-        return await self._with_field_values(repository, handle.issue_number, issue), repository
+        if include_field_values:
+            issue = await self._with_field_values(repository, handle.issue_number, issue)
+        return issue, repository
 
     @staticmethod
     def _require_project_id(project_id: str | None) -> str:
@@ -224,7 +231,7 @@ class GitHubClient(BaseTaskTrackerAdapter):
 
     async def update_task(self, task_id: str, payload: UpdateTaskInput) -> TaskWriteResult:
         handle = GitHubTaskHandle.parse(task_id)
-        issue, repository = await self._read_issue(handle)
+        issue, repository = await self._read_issue(handle, include_field_values=False)
         catalog = await self._catalog_for(repository, payload)
         data: dict[str, Any] = {}
         if payload.provides("title") and payload.title is not None:
@@ -253,7 +260,8 @@ class GitHubClient(BaseTaskTrackerAdapter):
             repository, handle.issue_number, catalog, payload
         )
         if field_values is not None:
-            issue = await self._transport.get_issue(repository, handle.issue_number)
+            if data:
+                issue = await self._transport.get_issue(repository, handle.issue_number)
             issue = {**issue, "issue_field_values": field_values}
         issue = await self._with_field_values(repository, handle.issue_number, issue)
         return build_task_write_result(
