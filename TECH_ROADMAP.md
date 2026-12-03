@@ -2,7 +2,7 @@
 
 Engineering debt and verification plan for `trackerkit`. Product priorities live in [ROADMAP.md](ROADMAP.md).
 
-**Re-verified against 0.5.1 on 2026-12-03.**
+**Re-verified against 0.5.2 on 2026-12-03.**
 
 ## Status legend
 

@@ -2,7 +2,7 @@
 
 `trackerkit` is a unified async client for task trackers. Its goal is a clear task/project/relation contract without leaking provider SDK, concurrency, and lifecycle details into host applications.
 
-**Last updated:** 2026-12-03 — 0.5.1 field diagnostics and GitHub permission propagation.
+**Last updated:** 2026-12-03 — 0.5.2 reduced GitHub metadata-update roundtrips.
 
 Jira, Yandex Tracker, and GitHub are the maintained providers. Engineering debt and verification details live in [TECH_ROADMAP.md](TECH_ROADMAP.md).
 
@@ -13,7 +13,8 @@ Released:
 - **0.3.x** — initial stabilization and provider fixes;
 - **0.4.x** — GitHub Issues, canonical metadata, task writes, comments, issue deletion;
 - **0.5.0** — typed configuration, safe concurrency/lifecycle, Jira Cloud search, exactness-aware counts, write results, relation batches, and capability discovery;
-- **0.5.1** — structured field issues, reliable field-write readback, and explicit GitHub catalog permission failures.
+- **0.5.1** — structured field issues, reliable field-write readback, and explicit GitHub catalog permission failures;
+- **0.5.2** — fewer redundant GitHub metadata-update reads.
 
 | Stage | Theme | Remaining deliverables |
 | --- | --- | --- |
@@ -21,7 +22,7 @@ Released:
 | **Later** | Integration data | Custom fields, complete transition controls, bulk writes |
 | **Someday** | Scale and auth | Optimized bulk relation loading, OAuth, token refresh, additional providers |
 
-## Current status (0.5.1)
+## Current status (0.5.2)
 
 ### Done
 
@@ -51,7 +52,7 @@ Released:
 
 ### Verification boundary
 
-- 196 unit, facade, concurrency, and contract tests pass, including legacy Jira/Yandex payload and relation-direction regression coverage and Jira Server/Data Center search/auth coverage.
+- 197 unit, facade, concurrency, and contract tests pass, including legacy Jira/Yandex payload and relation-direction regression coverage and Jira Server/Data Center search/auth coverage.
 - The user confirmed the complete GitHub example after correcting repository access.
 - Jira/Yandex live validation after the refactor has not been rerun. The documentation does not treat mocked coverage as proof of live provider compatibility.
 

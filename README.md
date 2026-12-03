@@ -5,7 +5,7 @@ Unified async client library for Jira, Yandex Tracker, and GitHub integrations.
 ## Status
 
 - early-stage internal library;
-- current package version: **0.5.1**;
+- current package version: **0.5.2**;
 - maintained providers: Jira, Yandex Tracker, GitHub Issues;
 - API and provider coverage may continue to evolve.
 
@@ -20,7 +20,7 @@ pip install trackerkit
 Install from a Git tag:
 
 ```bash
-pip install "git+https://github.com/depensee-dev/trackerkit.git@v0.5.1"
+pip install "git+https://github.com/depensee-dev/trackerkit.git@v0.5.2"
 ```
 
 For local development:

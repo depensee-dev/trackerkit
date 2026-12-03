@@ -9,7 +9,7 @@ PyPI releases start at `0.3.0`; earlier `0.1.x` / `0.2.x` tags predate publicati
 Entries below are historical and are not rewritten. The Asana provider
 mentioned in `0.3.0` was removed in `0.4.0`.
 
-## [Unreleased]
+## [0.5.2] - 2026-12-03
 
 ### Fixed
 - GitHub metadata-only task updates now use the issue payload already read plus `issue_field_values` returned by the write endpoint. They no longer repeat `GET issue` or preload field values that the POST response replaces. Main-issue payload updates retain the required readback.
